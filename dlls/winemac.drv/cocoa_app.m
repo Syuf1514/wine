@@ -113,6 +113,29 @@ static NSString* WineLocalizedString(unsigned int stringID)
 @end
 
 
+/***********************************************************************
+ *              macdrv_isolated
+ *
+ * CELLAR_ISOLATED=1 (Cellar's test runs on a virtual display): the Windows
+ * program must not affect the user's session. The process never becomes a
+ * foreground app (no Dock icon, no menu bar), never activates, and never
+ * moves, hides, reshapes or confines the global cursor; such requests
+ * succeed without doing anything. Windows are still drawn, so they can be
+ * captured.
+ */
+int macdrv_isolated(void)
+{
+    static int isolated = -1;
+
+    if (isolated < 0)
+    {
+        const char *value = getenv("CELLAR_ISOLATED");
+        isolated = value && *value && *value != '0';
+    }
+    return isolated;
+}
+
+
 @implementation WineApplicationController
 
     @synthesize keyboardType, lastFlagsChanged;
@@ -222,6 +245,9 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
     - (void) transformProcessToForeground:(BOOL)activateIfTransformed
     {
+        /* Isolated: stay a background process (no Dock icon, no menu bar). */
+        if (macdrv_isolated()) return;
+
         if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular)
         {
             NSMenu* mainMenu;
@@ -935,6 +961,8 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
     - (void) updateCursor:(BOOL)force
     {
+        if (macdrv_isolated()) return;  /* The user's cursor is not ours to change. */
+
         if (force || lastTargetWindow)
         {
             if (clientWantsCursorHidden && !cursorHidden)
@@ -1157,6 +1185,8 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
         if ([windowsBeingDragged count])
             ret = FALSE;
+        else if (macdrv_isolated())
+            return TRUE;  /* Pretend: never move the user's cursor. */
         else if (self.clippingCursor && [clipCursorHandler respondsToSelector:@selector(setCursorPosition:)])
             ret = [clipCursorHandler setCursorPosition:pos];
         else
@@ -1220,6 +1250,8 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
     - (BOOL) startClippingCursor:(CGRect)rect
     {
+        if (macdrv_isolated()) return TRUE;  /* Pretend: never confine the user's cursor. */
+
         if (!clipCursorHandler) {
             if (use_confinement_cursor_clipping && [WineConfinementClipCursorHandler isAvailable])
                 clipCursorHandler = [[WineConfinementClipCursorHandler alloc] init];
@@ -2006,6 +2038,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
         NSDictionary *userInfo;
 
         if ([NSApp isActive]) return;  /* Nothing to do. */
+        if (macdrv_isolated()) return;  /* Never take focus from the user. */
 
         if (!ignore ||
             ![NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
