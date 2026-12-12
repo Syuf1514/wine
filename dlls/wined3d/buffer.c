@@ -1430,13 +1430,43 @@ void CDECL wined3d_streaming_buffer_unmap(struct wined3d_streaming_buffer *buffe
 HRESULT CDECL wined3d_streaming_buffer_upload(struct wined3d_device *device, struct wined3d_streaming_buffer *buffer,
         const void *data, unsigned int size, unsigned int stride, unsigned int *ret_pos)
 {
+    struct wined3d_resource *resource;
+    unsigned int pos, align;
+    struct wined3d_box box;
     void *dst_data;
     HRESULT hr;
 
-    if (SUCCEEDED(hr = wined3d_streaming_buffer_map(device, buffer, size, stride, ret_pos, &dst_data)))
+    if (device->adapter->d3d_info.persistent_map)
     {
-        memcpy(dst_data, data, size);
-        wined3d_streaming_buffer_unmap(buffer);
+        if (SUCCEEDED(hr = wined3d_streaming_buffer_map(device, buffer, size, stride, ret_pos, &dst_data)))
+        {
+            memcpy(dst_data, data, size);
+            wined3d_streaming_buffer_unmap(buffer);
+        }
+        return hr;
     }
-    return hr;
+
+    /* Without persistent maps (OpenGL without ARB_buffer_storage, e.g. on
+     * macOS) a NOOVERWRITE map can't be done on the client side: it goes
+     * through the CS and waits until the CS is done with the buffer, i.e.
+     * with every draw that used it. Queue a copy of the data instead, so the
+     * application thread never waits. Draws queued before this upload still
+     * read the old contents, as the CS executes in order. */
+    if (FAILED(hr = wined3d_streaming_buffer_prepare(device, buffer, size)))
+        return hr;
+    resource = &buffer->buffer->resource;
+
+    pos = buffer->pos;
+    if ((align = pos % stride))
+        align = stride - align;
+    if (pos + size + align > resource->size)
+        pos = 0;
+    else
+        pos += align;
+
+    wined3d_box_set(&box, pos, 0, pos + size, 1, 0, 1);
+    wined3d_device_context_emit_update_sub_resource(&device->cs->c, resource, 0, &box, data, size, size);
+    *ret_pos = pos;
+    buffer->pos = pos + size;
+    return WINED3D_OK;
 }
