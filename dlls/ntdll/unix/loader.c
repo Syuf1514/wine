@@ -2262,7 +2262,7 @@ static void check_command_line( int argc, char *argv[] )
     }
     if (!strcmp( argv[1], "--version" ))
     {
-        printf( "%s\n", wine_build );
+        printf( "%s (Cellar)\n", wine_build );
         exit(0);
     }
 
