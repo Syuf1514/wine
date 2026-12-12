@@ -84,6 +84,8 @@
     BOOL fakingClose;
 
     CAShapeLayer* contentViewMaskLayer;
+
+    CGFloat requestedAlpha;
 }
 
 @property (retain, readonly, nonatomic) WineEventQueue* queue;
@@ -94,6 +96,8 @@
 @property (readonly, getter=isFullscreen, nonatomic) BOOL fullscreen;
 @property (readonly, getter=isFakingClose, nonatomic) BOOL fakingClose;
 @property (readonly, nonatomic) NSRect wine_fractionalFrame;
+
+    - (void) revealAfterHiding;
 
 /* Whether this window, when ordered in and not miniaturized, would appear to
    the user on-screen. That means it has a non-zero size and is not empty-

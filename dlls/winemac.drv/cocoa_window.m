@@ -1026,6 +1026,9 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
         if (!window) return nil;
 
+        [[WineApplicationController sharedController] startHidingUntilFullscreen];
+        [window setAlphaValue:1.0];
+
         /* Standardize windows to eliminate differences between titled and
            borderless windows and between NSWindow and NSPanel. */
         [window setHidesOnDeactivate:NO];
@@ -1823,6 +1826,8 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
             }
             pendingOrderOut = FALSE;
 
+            [controller windowMayHaveBecomeFullscreen:self];
+
             if ([self becameEligibleParentOrChild])
                 needAdjustWindowLevels = TRUE;
 
@@ -1923,6 +1928,7 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
             fullscreen = nowFullscreen;
             if ([self isVisible] && [self isOnActiveSpace])
                 [controller updateFullscreenWindows];
+            [controller windowMayHaveBecomeFullscreen:self];
 
             [controller adjustWindowLevels];
         }
@@ -2106,6 +2112,17 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
         [self checkTransparency];
         [self checkEmptyShaped];
+    }
+
+    - (void) setAlphaValue:(CGFloat)alpha
+    {
+        requestedAlpha = alpha;
+        [super setAlphaValue:[[WineApplicationController sharedController] hidingUntilFullscreen] ? 0 : alpha];
+    }
+
+    - (void) revealAfterHiding
+    {
+        [super setAlphaValue:requestedAlpha];
     }
 
     - (void) makeFocused:(BOOL)activate

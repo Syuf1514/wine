@@ -144,6 +144,7 @@ int macdrv_isolated(void)
     @synthesize mouseCaptureWindow;
     @synthesize lastSetCursorPositionTime;
     @synthesize keepingFullscreenInactive;
+    @synthesize hidingUntilFullscreen;
 
     + (void) initialize
     {
@@ -1146,6 +1147,102 @@ int macdrv_isolated(void)
         screens = [NSScreen screens];
         screen = [window screen];
         return screen && [screens count] > 1 && screen != [screens objectAtIndex:0];
+    }
+
+    /* HideUntilFullscreen: a fullscreen game's windows stay invisible (alpha 0, otherwise
+       untouched) from the first one until one of them is fullscreen, and Windows' primary
+       display shows black meanwhile, so the user never sees the small window a game shows
+       while it loads.  A timeout reveals everything, so a windowed program still appears. */
+    - (void) startHidingUntilFullscreen
+    {
+        NSScreen* target = nil;
+        NSScreen* screen;
+
+        if (hide_until_fullscreen <= 0 || hidingUntilFullscreenStarted)
+            return;
+        hidingUntilFullscreenStarted = TRUE;
+        hidingUntilFullscreen = TRUE;
+
+        /* An isolated run never puts anything on a real screen: its windows stay invisible
+           (alpha 0) but no display is blacked out. */
+        if (!macdrv_isolated())
+        {
+            for (screen in [NSScreen screens])
+            {
+                NSNumber* number = [[screen deviceDescription] objectForKey:@"NSScreenNumber"];
+                if (number && [number unsignedIntValue] == primary_display_id)
+                {
+                    target = screen;
+                    break;
+                }
+            }
+        }
+
+        /* The blackout window belongs to this process, so it goes away with it however the
+           process ends; the timer below removes it after at most hide_until_fullscreen seconds. */
+        if (target)
+        {
+            blackoutWindow = [[NSWindow alloc] initWithContentRect:[target frame]
+                                                         styleMask:NSWindowStyleMaskBorderless
+                                                           backing:NSBackingStoreBuffered
+                                                             defer:NO];
+            [blackoutWindow setReleasedWhenClosed:NO];
+            [blackoutWindow setBackgroundColor:[NSColor blackColor]];
+            [blackoutWindow setOpaque:YES];
+            [blackoutWindow setHasShadow:NO];
+            [blackoutWindow setIgnoresMouseEvents:YES];
+            [blackoutWindow setExcludedFromWindowsMenu:YES];
+            [blackoutWindow setCollectionBehavior:NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                                  NSWindowCollectionBehaviorStationary |
+                                                  NSWindowCollectionBehaviorIgnoresCycle |
+                                                  NSWindowCollectionBehaviorFullScreenAuxiliary];
+            [blackoutWindow setAnimationBehavior:NSWindowAnimationBehaviorNone];
+            [blackoutWindow setLevel:NSStatusWindowLevel + 1];
+            [blackoutWindow setFrame:[target frame] display:NO];
+            [blackoutWindow orderFrontRegardless];
+        }
+
+        hideUntilFullscreenTimer = [[NSTimer timerWithTimeInterval:hide_until_fullscreen
+                                                            target:self
+                                                          selector:@selector(hideUntilFullscreenTimedOut:)
+                                                          userInfo:nil
+                                                           repeats:NO] retain];
+        [[NSRunLoop mainRunLoop] addTimer:hideUntilFullscreenTimer forMode:NSRunLoopCommonModes];
+    }
+
+    - (void) endHidingUntilFullscreen
+    {
+        NSWindow* window;
+
+        if (!hidingUntilFullscreen)
+            return;
+        hidingUntilFullscreen = FALSE;
+
+        [hideUntilFullscreenTimer invalidate];
+        [hideUntilFullscreenTimer release];
+        hideUntilFullscreenTimer = nil;
+
+        NSDisableScreenUpdates();
+        for (window in [NSApp windows])
+        {
+            if ([window isKindOfClass:[WineWindow class]])
+                [(WineWindow*)window revealAfterHiding];
+        }
+        [blackoutWindow orderOut:nil];
+        [blackoutWindow release];
+        blackoutWindow = nil;
+        NSEnableScreenUpdates();
+    }
+
+    - (void) hideUntilFullscreenTimedOut:(NSTimer*)timer
+    {
+        [self endHidingUntilFullscreen];
+    }
+
+    - (void) windowMayHaveBecomeFullscreen:(WineWindow*)window
+    {
+        if (hidingUntilFullscreen && window.fullscreen && [window isVisible])
+            [self endHidingUntilFullscreen];
     }
 
     - (BOOL) hasKeptFullscreenWindow
@@ -2416,6 +2513,20 @@ static void PerformRequest(void *info)
         }
     }
 }
+}
+
+/***********************************************************************
+ *              macdrv_begin_hiding_until_fullscreen
+ *
+ * With HideUntilFullscreen, black out Windows' primary display from the
+ * process's start until one of its windows is fullscreen.
+ */
+void macdrv_begin_hiding_until_fullscreen(void)
+{
+    if (hide_until_fullscreen <= 0) return;
+    OnMainThreadAsync(^{
+        [[WineApplicationController sharedController] startHidingUntilFullscreen];
+    });
 }
 
 /***********************************************************************

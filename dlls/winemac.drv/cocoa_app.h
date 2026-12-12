@@ -91,6 +91,11 @@ enum {
     BOOL beenActive;
     BOOL keepingFullscreenInactive;
 
+    BOOL hidingUntilFullscreen;
+    BOOL hidingUntilFullscreenStarted;
+    NSWindow* blackoutWindow;
+    NSTimer* hideUntilFullscreenTimer;
+
     NSMutableSet* windowsBeingDragged;
 }
 
@@ -100,6 +105,7 @@ enum {
 
 @property (readonly) BOOL clippingCursor;
 @property (readonly) BOOL keepingFullscreenInactive;
+@property (readonly) BOOL hidingUntilFullscreen;
 @property (nonatomic) NSTimeInterval lastSetCursorPositionTime;
 
     + (WineApplicationController*) sharedController;
@@ -133,6 +139,9 @@ enum {
     - (void) didSendEvent:(NSEvent*)anEvent;
 
     - (BOOL) keepsFullscreenWindow:(WineWindow*)window;
+
+    - (void) startHidingUntilFullscreen;
+    - (void) windowMayHaveBecomeFullscreen:(WineWindow*)window;
 
 @end
 
