@@ -987,9 +987,11 @@ static NTSTATUS unix_create_stream(void *args)
             goto end;
         }
         if(wav && *wav){
-            if((stream->wav_fd = open(wav, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) >= 0)
+            if((stream->wav_fd = open(wav, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) >= 0){
+                /* pwrite() leaves the file offset alone: start the samples after the header */
                 wav_write_header(stream->wav_fd, stream->fmt, 0);
-            else
+                lseek(stream->wav_fd, 44, SEEK_SET);
+            }else
                 WARN("could not open %s for the null output's WAV copy\n", debugstr_a(wav));
         }
         TRACE("null stream: %u Hz, %u channel(s), %u bits, buffer %u frames, period %u frames\n",
