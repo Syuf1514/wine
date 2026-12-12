@@ -547,12 +547,15 @@ static HRESULT WINAPI performance_Init(IDirectMusicPerformance8 *iface, IDirectM
         return hr;
     }
 
-    if (!(This->message_thread = CreateThread(NULL, 0, message_thread_proc, This, 0, NULL)))
+    /* Create it suspended: the thread runs while This->message_thread is set, so it must not start before the
+     * handle is stored, or it may see NULL and exit at once, leaving every message unprocessed. */
+    if (!(This->message_thread = CreateThread(NULL, 0, message_thread_proc, This, CREATE_SUSPENDED, NULL)))
     {
         ERR("Failed to start performance message thread, error %lu\n", GetLastError());
         IDirectMusicPerformance_CloseDown(iface);
         return HRESULT_FROM_WIN32(GetLastError());
     }
+    ResumeThread(This->message_thread);
 
     if (dmusic && !*dmusic)
     {
