@@ -100,6 +100,13 @@ struct coreaudio_stream
     INT32 getbuf_last;
     WAVEFORMATEX *fmt;
     BYTE *local_buffer, *cap_buffer, *wrap_buffer, *resamp_buffer, *tmp_buffer;
+
+    /* CELLAR_NULL_AUDIO: no audio unit; the samples are consumed by the host clock */
+    BOOL null;
+    LONGLONG null_base_qpc;
+    UINT64 null_base_frames, null_played;
+    int wav_fd;
+    UINT64 wav_bytes;
 };
 
 static const REFERENCE_TIME def_period = 100000;
@@ -152,6 +159,119 @@ static int muldiv( int a, int b, int c )
 
     if (ret > 2147483647 || ret < -2147483647) return -1;
     return ret;
+}
+
+/* Cellar: with CELLAR_NULL_AUDIO set (anything but "0") the driver offers exactly one render endpoint,
+ * "Cellar null output", and no capture endpoint.  It accepts the usual PCM and float formats (mix format
+ * 48 kHz stereo float), consumes what is written at the real-time rate of the host clock and throws it away,
+ * or appends it to the WAV file named by CELLAR_NULL_AUDIO_WAV.  In that mode no CoreAudio device, audio
+ * unit or AudioObject is touched at all, so nothing can play out loud or ask for microphone access; that is
+ * for isolated test runs, where the game still needs an audio device. */
+static BOOL null_audio(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+    {
+        const char *env = getenv("CELLAR_NULL_AUDIO");
+        enabled = env && *env && *env != '0';
+        if (enabled) TRACE("null audio output (CELLAR_NULL_AUDIO): no CoreAudio device is used\n");
+    }
+    return enabled;
+}
+
+static const char null_device[] = "cellar-null-output";
+static const WCHAR null_name[] = {'C','e','l','l','a','r',' ','n','u','l','l',' ','o','u','t','p','u','t',0};
+
+static BOOL null_format_ok(const WAVEFORMATEX *fmt)
+{
+    const WAVEFORMATEXTENSIBLE *fmtex = (const WAVEFORMATEXTENSIBLE *)fmt;
+    BOOL is_float, is_pcm;
+
+    if (!fmt) return FALSE;
+    is_pcm = fmt->wFormatTag == WAVE_FORMAT_PCM ||
+             (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && IsEqualGUID(&fmtex->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM));
+    is_float = fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT ||
+               (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && IsEqualGUID(&fmtex->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
+    if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE && fmt->cbSize < sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))
+        return FALSE;
+    if (is_pcm && fmt->wBitsPerSample != 8 && fmt->wBitsPerSample != 16 && fmt->wBitsPerSample != 24 && fmt->wBitsPerSample != 32)
+        return FALSE;
+    if (is_float && fmt->wBitsPerSample != 32 && fmt->wBitsPerSample != 64) return FALSE;
+    if (!is_pcm && !is_float) return FALSE;
+    if (fmt->nChannels < 1 || fmt->nChannels > 8) return FALSE;
+    if (fmt->nSamplesPerSec < 1000 || fmt->nSamplesPerSec > 384000) return FALSE;
+    if (fmt->nBlockAlign != fmt->nChannels * fmt->wBitsPerSample / 8) return FALSE;
+    if (fmt->nAvgBytesPerSec != fmt->nSamplesPerSec * fmt->nBlockAlign) return FALSE;
+    return TRUE;
+}
+
+static void wav_put32(BYTE *p, UINT32 v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+static void wav_put16(BYTE *p, UINT16 v) { p[0] = v; p[1] = v >> 8; }
+
+/* RIFF header for the stream's format; sizes are rewritten when the stream is released */
+static void wav_write_header(int fd, const WAVEFORMATEX *fmt, UINT64 data_bytes)
+{
+    const WAVEFORMATEXTENSIBLE *fmtex = (const WAVEFORMATEXTENSIBLE *)fmt;
+    UINT32 data = data_bytes > 0xffffffc0 ? 0xffffffc0 : data_bytes;
+    BYTE h[44];
+    UINT16 tag = fmt->wFormatTag;
+
+    if (tag == WAVE_FORMAT_EXTENSIBLE)
+        tag = IsEqualGUID(&fmtex->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT) ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM;
+    memcpy(h, "RIFF", 4); wav_put32(h + 4, 36 + data); memcpy(h + 8, "WAVEfmt ", 8);
+    wav_put32(h + 16, 16); wav_put16(h + 20, tag); wav_put16(h + 22, fmt->nChannels);
+    wav_put32(h + 24, fmt->nSamplesPerSec); wav_put32(h + 28, fmt->nAvgBytesPerSec);
+    wav_put16(h + 32, fmt->nBlockAlign); wav_put16(h + 34, fmt->wBitsPerSample);
+    memcpy(h + 36, "data", 4); wav_put32(h + 40, data);
+    if (pwrite(fd, h, sizeof(h), 0) != sizeof(h)) WARN("could not write the WAV header\n");
+}
+
+/* the null device consumes what was written at the format's rate, from the host clock; called with the lock held */
+static void null_advance(struct coreaudio_stream *stream)
+{
+    LARGE_INTEGER now, freq;
+    UINT64 due, n, chunk;
+    BYTE *src;
+
+    if (!stream->null || !stream->playing) return;
+    NtQueryPerformanceCounter(&now, &freq);
+    due = stream->null_base_frames +
+          (UINT64)((unsigned __int128)(now.QuadPart - stream->null_base_qpc) * stream->fmt->nSamplesPerSec / freq.QuadPart);
+    n = due > stream->null_played ? due - stream->null_played : 0;
+    if (n > stream->held_frames) n = stream->held_frames;
+
+    while (n)
+    {
+        chunk = min(n, (UINT64)(stream->bufsize_frames - stream->lcl_offs_frames));
+        if (stream->wav_fd >= 0)
+        {
+            src = stream->local_buffer + stream->lcl_offs_frames * stream->fmt->nBlockAlign;
+            if (write(stream->wav_fd, src, chunk * stream->fmt->nBlockAlign) == chunk * stream->fmt->nBlockAlign)
+                stream->wav_bytes += chunk * stream->fmt->nBlockAlign;
+        }
+        stream->lcl_offs_frames = (stream->lcl_offs_frames + chunk) % stream->bufsize_frames;
+        stream->held_frames -= chunk;
+        stream->null_played += chunk;
+        n -= chunk;
+    }
+
+    /* Ran dry.  The clock keeps running through a short gap (up to one buffer: a mixer thread that woke late),
+     * so the time is made up as soon as data comes and positions keep real time.  After a longer gap (the
+     * program stopped feeding it) the clock starts again with the next data, as a real device plays silence. */
+    if (!stream->held_frames && due - stream->null_played > stream->bufsize_frames)
+    {
+        TRACE("null stream %p idle: clock restarted\n", stream);
+        stream->null_base_qpc = now.QuadPart;
+        stream->null_base_frames = stream->null_played;
+    }
+}
+
+static void null_restart_clock(struct coreaudio_stream *stream)
+{
+    LARGE_INTEGER now;
+    NtQueryPerformanceCounter(&now, NULL);
+    stream->null_base_qpc = now.QuadPart;
+    stream->null_base_frames = stream->null_played;
 }
 
 static AudioObjectPropertyScope get_scope(EDataFlow flow)
@@ -302,6 +422,28 @@ static NTSTATUS unix_get_endpoint_ids(void *args)
 
     params->num = 0;
     params->default_idx = 0;
+
+    if(null_audio()){
+        if(params->flow != eRender){
+            params->result = S_OK;
+            return STATUS_SUCCESS;
+        }
+        needed = sizeof(*endpoint) + sizeof(null_name) + ((sizeof(null_device) + 1) & ~1);
+        if(needed > params->size){
+            params->size = needed;
+            params->num = 1;
+            params->result = HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+            return STATUS_SUCCESS;
+        }
+        endpoint = params->endpoints;
+        endpoint->name = sizeof(*endpoint);
+        memcpy((char *)params->endpoints + endpoint->name, null_name, sizeof(null_name));
+        endpoint->device = endpoint->name + sizeof(null_name);
+        memcpy((char *)params->endpoints + endpoint->device, null_device, sizeof(null_device));
+        params->num = 1;
+        params->result = S_OK;
+        return STATUS_SUCCESS;
+    }
 
     if(params->flow == eCapture && !capture_enabled()){
         params->result = S_OK;  /* no capture endpoints: nothing can open the microphone */
@@ -823,7 +965,9 @@ static NTSTATUS unix_create_stream(void *args)
 
     stream->period = params->period;
     stream->period_frames = muldiv(params->period, stream->fmt->nSamplesPerSec, 10000000);
-    stream->dev_id = dev_id_from_device(params->device);
+    stream->wav_fd = -1;
+    stream->null = null_audio();
+    stream->dev_id = stream->null ? kAudioObjectUnknown : dev_id_from_device(params->device);
     stream->flow = params->flow;
     stream->flags = params->flags;
     stream->share = params->share;
@@ -831,6 +975,28 @@ static NTSTATUS unix_create_stream(void *args)
     stream->bufsize_frames = muldiv(params->duration, stream->fmt->nSamplesPerSec, 10000000);
     if(params->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
         stream->bufsize_frames -= stream->bufsize_frames % stream->period_frames;
+
+    if(stream->null){
+        const char *wav = getenv("CELLAR_NULL_AUDIO_WAV");
+        if(stream->flow != eRender){
+            params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+            goto end;
+        }
+        if(!null_format_ok(stream->fmt)){
+            params->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
+            goto end;
+        }
+        if(wav && *wav){
+            if((stream->wav_fd = open(wav, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)) >= 0)
+                wav_write_header(stream->wav_fd, stream->fmt, 0);
+            else
+                WARN("could not open %s for the null output's WAV copy\n", debugstr_a(wav));
+        }
+        TRACE("null stream: %u Hz, %u channel(s), %u bits, buffer %u frames, period %u frames\n",
+              (unsigned)stream->fmt->nSamplesPerSec, stream->fmt->nChannels, stream->fmt->wBitsPerSample,
+              stream->bufsize_frames, stream->period_frames);
+        goto alloc;
+    }
 
     if(!(stream->unit = get_audiounit(stream->flow, stream->dev_id))){
         params->result = AUDCLNT_E_DEVICE_INVALIDATED;
@@ -872,6 +1038,7 @@ static NTSTATUS unix_create_stream(void *args)
         goto end;
     }
 
+alloc:
     size = stream->bufsize_frames * stream->fmt->nBlockAlign;
     if(NtAllocateVirtualMemory(GetCurrentProcess(), (void **)&stream->local_buffer, zero_bits,
                                &size, MEM_COMMIT, PAGE_READWRITE)){
@@ -890,6 +1057,7 @@ end:
     if(FAILED(params->result)){
         if(stream->converter) AudioConverterDispose(stream->converter);
         if(stream->unit) AudioComponentInstanceDispose(stream->unit);
+        if(stream->wav_fd >= 0) close(stream->wav_fd);
         free(stream->fmt);
         free(stream);
     } else {
@@ -918,6 +1086,10 @@ static NTSTATUS unix_release_stream( void *args )
     }
 
     if(stream->converter) AudioConverterDispose(stream->converter);
+    if(stream->wav_fd >= 0){
+        wav_write_header(stream->wav_fd, stream->fmt, stream->wav_bytes);
+        close(stream->wav_fd);
+    }
     free(stream->resamp_buffer);
     free(stream->wrap_buffer);
     free(stream->cap_buffer);
@@ -1091,8 +1263,28 @@ static NTSTATUS unix_get_mix_format(void *args)
     UInt32 size;
     OSStatus sc;
     int i;
-    const AudioDeviceID dev_id = dev_id_from_device(params->device);
+    AudioDeviceID dev_id;
 
+    if(null_audio()){
+        if(params->flow != eRender){
+            params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+            return STATUS_SUCCESS;
+        }
+        params->fmt->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        params->fmt->Format.nChannels = 2;
+        params->fmt->dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+        params->fmt->Format.nSamplesPerSec = 48000;
+        params->fmt->Format.wBitsPerSample = 32;
+        params->fmt->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        params->fmt->Format.nBlockAlign = 8;
+        params->fmt->Format.nAvgBytesPerSec = 48000 * 8;
+        params->fmt->Samples.wValidBitsPerSample = 32;
+        params->fmt->Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+        params->result = S_OK;
+        return STATUS_SUCCESS;
+    }
+
+    dev_id = dev_id_from_device(params->device);
     params->fmt->Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
 
     addr.mScope = get_scope(params->flow);
@@ -1190,8 +1382,15 @@ static NTSTATUS unix_is_format_supported(void *args)
     AudioStreamBasicDescription dev_desc;
     AudioConverterRef converter;
     AudioComponentInstance unit;
-    const AudioDeviceID dev_id = dev_id_from_device(params->device);
+    AudioDeviceID dev_id;
 
+    if(null_audio()){
+        if(params->flow != eRender) params->result = AUDCLNT_E_DEVICE_INVALIDATED;
+        else params->result = null_format_ok(params->fmt_in) ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
+        return STATUS_SUCCESS;
+    }
+
+    dev_id = dev_id_from_device(params->device);
     unit = get_audiounit(params->flow, dev_id);
 
     converter = NULL;
@@ -1390,6 +1589,13 @@ static NTSTATUS unix_get_latency(void *args)
 
     os_unfair_lock_lock(&stream->lock);
 
+    if(stream->null){
+        *params->latency = stream->period;
+        os_unfair_lock_unlock(&stream->lock);
+        params->result = S_OK;
+        return STATUS_SUCCESS;
+    }
+
     addr.mScope = get_scope(stream->flow);
     addr.mSelector = kAudioDevicePropertyLatency;
     addr.mElement = 0;
@@ -1422,6 +1628,7 @@ static NTSTATUS unix_get_latency(void *args)
 static UINT32 get_current_padding_nolock(struct coreaudio_stream *stream)
 {
     if(stream->flow == eCapture) capture_resample(stream);
+    null_advance(stream);
     return stream->held_frames;
 }
 
@@ -1449,6 +1656,7 @@ static NTSTATUS unix_start(void *args)
     else if(stream->playing)
         params->result = AUDCLNT_E_NOT_STOPPED;
     else{
+        if(stream->null) null_restart_clock(stream);
         stream->playing = TRUE;
         params->result = S_OK;
     }
@@ -1468,6 +1676,7 @@ static NTSTATUS unix_stop(void *args)
     if(!stream->playing)
         params->result = S_FALSE;
     else{
+        null_advance(stream);
         stream->playing = FALSE;
         params->result = S_OK;
     }
@@ -1517,6 +1726,11 @@ static NTSTATUS unix_timer_loop(void *args)
     next.QuadPart = last.QuadPart + stream->period;
 
     while(!stream->please_quit){
+        if(stream->null){
+            os_unfair_lock_lock(&stream->lock);
+            null_advance(stream);
+            os_unfair_lock_unlock(&stream->lock);
+        }
         NtSetEvent(stream->event, NULL);
         NtDelayExecution(FALSE, &delay);
         NtQueryPerformanceCounter(&last, NULL);
@@ -1614,6 +1828,9 @@ static NTSTATUS unix_release_render_buffer(void *args)
 
         if(params->flags & AUDCLNT_BUFFERFLAGS_SILENT)
             silence_buffer(stream, buffer, params->written_frames);
+
+        /* a null stream that sat idle restarts its clock now, so that time is not played at once */
+        null_advance(stream);
 
         if(stream->getbuf_last < 0)
             ca_wrap_buffer(stream->local_buffer,
@@ -1753,6 +1970,7 @@ static NTSTATUS unix_get_position(void *args)
 
     os_unfair_lock_lock(&stream->lock);
 
+    null_advance(stream);
     *params->pos = stream->written_frames - stream->held_frames;
 
     if(stream->share == AUDCLNT_SHAREMODE_SHARED)
@@ -1818,6 +2036,8 @@ static NTSTATUS unix_set_volumes(void *args)
         kAudioObjectPropertyElementMain
     };
 
+    if (stream->null) return STATUS_SUCCESS;
+
     sc = AudioObjectSetPropertyData(stream->dev_id, &prop_addr, 0, NULL, sizeof(float), &level);
     if (sc == noErr)
         level = 1.0f;
@@ -1845,7 +2065,7 @@ static NTSTATUS unix_set_event_handle(void *args)
     HRESULT hr = S_OK;
 
     os_unfair_lock_lock(&stream->lock);
-    if(!stream->unit)
+    if(!stream->unit && !stream->null)
         hr = AUDCLNT_E_DEVICE_INVALIDATED;
     else if(!(stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK))
         hr = AUDCLNT_E_EVENTHANDLE_NOT_EXPECTED;

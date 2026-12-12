@@ -315,6 +315,18 @@ NTSTATUS unix_midi_init(void *args)
     OSStatus sc;
     UINT i;
 
+    /* Cellar: with CELLAR_NULL_AUDIO, no MIDI either: the built-in synth plays through the default output */
+    {
+        const char *env = getenv("CELLAR_NULL_AUDIO");
+        if (env && *env && *env != '0')
+        {
+            CFRelease(name);
+            TRACE("no MIDI devices (CELLAR_NULL_AUDIO)\n");
+            *params->err = DRV_FAILURE;
+            return STATUS_SUCCESS;
+        }
+    }
+
     pthread_mutex_lock(&notify_mutex);
     notify_quit = FALSE;
     notify_read = notify_write = notify_buffer;
