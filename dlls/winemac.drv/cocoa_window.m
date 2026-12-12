@@ -1242,6 +1242,10 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
     {
         NSInteger level;
 
+        /* A kept fullscreen window stays in front on its display. */
+        if (!active && [[WineApplicationController sharedController] keepsFullscreenWindow:self])
+            active = YES;
+
         if (self.floating && (active || topmost_float_inactive == TOPMOST_FLOAT_INACTIVE_ALL ||
                               (topmost_float_inactive == TOPMOST_FLOAT_INACTIVE_NONFULLSCREEN && !fullscreen)))
             level = NSFloatingWindowLevel;
@@ -3970,6 +3974,25 @@ void macdrv_view_release_metal_view(macdrv_metal_view v)
         [view removeFromSuperview];
         [view release];
     });
+}
+
+/***********************************************************************
+ *              macdrv_window_kept_fullscreen
+ *
+ * Returns whether the app is inactive while this window is kept running in
+ * front on its display (KeepFullscreenOnDeactivate): Windows' foreground
+ * window should then stay as it is.
+ */
+int macdrv_window_kept_fullscreen(macdrv_window w)
+{
+    WineWindow* window = (WineWindow*)w;
+    __block int ret = 0;
+
+    if (!keep_fullscreen_on_deactivate || !window) return 0;
+    OnMainThread(^{
+        ret = ![NSApp isActive] && [[WineApplicationController sharedController] keepsFullscreenWindow:window];
+    });
+    return ret;
 }
 
 bool macdrv_get_view_backing_size(macdrv_view v, int backing_size[2])

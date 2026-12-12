@@ -1792,6 +1792,14 @@ void macdrv_window_lost_focus(HWND hwnd, const macdrv_event *event)
 
     if (hwnd == NtUserGetForegroundWindow())
     {
+        macdrv_window cocoa_window = macdrv_get_cocoa_window(hwnd, FALSE);
+
+        /* KeepFullscreenOnDeactivate: the game plays on while the user works elsewhere. */
+        if (cocoa_window && macdrv_window_kept_fullscreen(cocoa_window))
+        {
+            TRACE("keeping fullscreen %p as the foreground window\n", hwnd);
+            return;
+        }
         send_message(hwnd, WM_CANCELMODE, 0, 0);
         if (hwnd == NtUserGetForegroundWindow())
             NtUserSetForegroundWindowInternal(NtUserGetDesktopWindow());
@@ -1818,7 +1826,16 @@ void macdrv_app_activated(void)
  */
 void macdrv_app_deactivated(void)
 {
+    HWND fg = NtUserGetForegroundWindow();
+    macdrv_window cocoa_window;
+
     NtUserClipCursor(NULL);
+
+    if (fg && (cocoa_window = macdrv_get_cocoa_window(fg, FALSE)) && macdrv_window_kept_fullscreen(cocoa_window))
+    {
+        TRACE("keeping fullscreen %p as the foreground window\n", fg);
+        return;
+    }
 
     if (get_active_window() == NtUserGetForegroundWindow())
     {

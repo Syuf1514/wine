@@ -143,6 +143,7 @@ int macdrv_isolated(void)
     @synthesize cursorFrames, cursorTimer, cursor;
     @synthesize mouseCaptureWindow;
     @synthesize lastSetCursorPositionTime;
+    @synthesize keepingFullscreenInactive;
 
     + (void) initialize
     {
@@ -961,7 +962,8 @@ int macdrv_isolated(void)
 
     - (void) updateCursor:(BOOL)force
     {
-        if (macdrv_isolated()) return;  /* The user's cursor is not ours to change. */
+        if (macdrv_isolated() || keepingFullscreenInactive)
+            return;  /* The user's cursor is not ours to change. */
 
         if (force || lastTargetWindow)
         {
@@ -1127,6 +1129,35 @@ int macdrv_isolated(void)
         self.applicationIcon = nsimage;
     }
 
+    /* KeepFullscreenOnDeactivate: a fullscreen window on a display other than
+     * the main one (the one with the menu bar) keeps running, stays in front
+     * on its display and stays Windows' foreground window when the user
+     * switches to another app, instead of being deactivated (which makes
+     * Direct3D games restore the display mode, lose their device and
+     * minimize). */
+    - (BOOL) keepsFullscreenWindow:(WineWindow*)window
+    {
+        NSArray* screens;
+        NSScreen* screen;
+
+        if (!keep_fullscreen_on_deactivate || ![window isKindOfClass:[WineWindow class]] ||
+            !window.fullscreen || ![window isVisible] || [window isMiniaturized])
+            return FALSE;
+        screens = [NSScreen screens];
+        screen = [window screen];
+        return screen && [screens count] > 1 && screen != [screens objectAtIndex:0];
+    }
+
+    - (BOOL) hasKeptFullscreenWindow
+    {
+        for (NSNumber* windowNumber in [NSWindow windowNumbersWithOptions:0])
+        {
+            if ([self keepsFullscreenWindow:(WineWindow*)[NSApp windowWithWindowNumber:[windowNumber integerValue]]])
+                return TRUE;
+        }
+        return FALSE;
+    }
+
     - (void) handleCommandTab
     {
         if ([NSApp isActive])
@@ -1185,7 +1216,7 @@ int macdrv_isolated(void)
 
         if ([windowsBeingDragged count])
             ret = FALSE;
-        else if (macdrv_isolated())
+        else if (macdrv_isolated() || keepingFullscreenInactive)
             return TRUE;  /* Pretend: never move the user's cursor. */
         else if (self.clippingCursor && [clipCursorHandler respondsToSelector:@selector(setCursorPosition:)])
             ret = [clipCursorHandler setCursorPosition:pos];
@@ -1250,7 +1281,8 @@ int macdrv_isolated(void)
 
     - (BOOL) startClippingCursor:(CGRect)rect
     {
-        if (macdrv_isolated()) return TRUE;  /* Pretend: never confine the user's cursor. */
+        if (macdrv_isolated() || keepingFullscreenInactive)
+            return TRUE;  /* Pretend: never confine the user's cursor. */
 
         if (!clipCursorHandler) {
             if (use_confinement_cursor_clipping && [WineConfinementClipCursorHandler isAvailable])
@@ -1369,6 +1401,9 @@ int macdrv_isolated(void)
     {
         WineWindow* targetWindow;
         BOOL drag = [anEvent type] != NSEventTypeMouseMoved;
+
+        /* The user is working in another app; the mouse is theirs. */
+        if (keepingFullscreenInactive) return;
 
         if ([windowsBeingDragged count])
             targetWindow = nil;
@@ -1664,6 +1699,8 @@ int macdrv_isolated(void)
     - (void) handleScrollWheel:(NSEvent*)theEvent
     {
         WineWindow* window;
+
+        if (keepingFullscreenInactive) return;
 
         if (mouseCaptureWindow)
             window = mouseCaptureWindow;
@@ -2039,6 +2076,7 @@ int macdrv_isolated(void)
 
         if ([NSApp isActive]) return;  /* Nothing to do. */
         if (macdrv_isolated()) return;  /* Never take focus from the user. */
+        if (keepingFullscreenInactive) return;  /* The user went elsewhere; let the game play on. */
 
         if (!ignore ||
             ![NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
@@ -2201,6 +2239,8 @@ int macdrv_isolated(void)
         NSNumber* displayID;
         NSDictionary* modesToRealize = [latentDisplayModes autorelease];
 
+        keepingFullscreenInactive = FALSE;
+
         latentDisplayModes = [[NSMutableDictionary alloc] init];
         for (displayID in modesToRealize)
         {
@@ -2336,6 +2376,7 @@ int macdrv_isolated(void)
 
     - (void)applicationWillResignActive:(NSNotification *)notification
     {
+        keepingFullscreenInactive = [self hasKeptFullscreenWindow];
         [self adjustWindowLevels:NO];
     }
 

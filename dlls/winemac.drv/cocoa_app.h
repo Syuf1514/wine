@@ -89,6 +89,7 @@ enum {
     NSImage* applicationIcon;
 
     BOOL beenActive;
+    BOOL keepingFullscreenInactive;
 
     NSMutableSet* windowsBeingDragged;
 }
@@ -98,6 +99,7 @@ enum {
 @property (readonly, nonatomic) BOOL areDisplaysCaptured;
 
 @property (readonly) BOOL clippingCursor;
+@property (readonly) BOOL keepingFullscreenInactive;
 @property (nonatomic) NSTimeInterval lastSetCursorPositionTime;
 
     + (WineApplicationController*) sharedController;
@@ -129,6 +131,8 @@ enum {
 
     - (BOOL) handleEvent:(NSEvent*)anEvent;
     - (void) didSendEvent:(NSEvent*)anEvent;
+
+    - (BOOL) keepsFullscreenWindow:(WineWindow*)window;
 
 @end
 
