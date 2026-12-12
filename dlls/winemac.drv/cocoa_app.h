@@ -90,6 +90,8 @@ enum {
 
     BOOL beenActive;
     BOOL keepingFullscreenInactive;
+    BOOL hasClipWhileInactive;      /* a clip asked for while keepingFullscreenInactive */
+    CGRect clipWhileInactive;
 
     BOOL hidingUntilFullscreen;
     BOOL hidingUntilFullscreenStarted;

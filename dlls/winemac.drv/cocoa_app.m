@@ -1378,8 +1378,15 @@ int macdrv_isolated(void)
 
     - (BOOL) startClippingCursor:(CGRect)rect
     {
-        if (macdrv_isolated() || keepingFullscreenInactive)
+        if (macdrv_isolated())
             return TRUE;  /* Pretend: never confine the user's cursor. */
+        if (keepingFullscreenInactive)
+        {
+            /* Not while the user is elsewhere; applied when they come back. */
+            clipWhileInactive = rect;
+            hasClipWhileInactive = TRUE;
+            return TRUE;
+        }
 
         if (!clipCursorHandler) {
             if (use_confinement_cursor_clipping && [WineConfinementClipCursorHandler isAvailable])
@@ -1403,6 +1410,7 @@ int macdrv_isolated(void)
 
     - (BOOL) stopClippingCursor
     {
+        hasClipWhileInactive = FALSE;
         if (!self.clippingCursor)
             return TRUE;
 
@@ -2337,6 +2345,11 @@ int macdrv_isolated(void)
         NSDictionary* modesToRealize = [latentDisplayModes autorelease];
 
         keepingFullscreenInactive = FALSE;
+        if (hasClipWhileInactive)
+        {
+            hasClipWhileInactive = FALSE;
+            [self startClippingCursor:clipWhileInactive];
+        }
 
         latentDisplayModes = [[NSMutableDictionary alloc] init];
         for (displayID in modesToRealize)

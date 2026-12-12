@@ -56,6 +56,9 @@ extern HRESULT keyboard_enum_device( DWORD type, DWORD flags, DIDEVICEINSTANCEW 
 extern HRESULT keyboard_create_device( struct dinput *dinput, const GUID *guid, IDirectInputDevice8W **out );
 extern HRESULT hid_joystick_enum_device( DWORD type, DWORD flags, DIDEVICEINSTANCEW *instance, DWORD version, int index );
 extern HRESULT hid_joystick_create_device( struct dinput *dinput, const GUID *guid, IDirectInputDevice8W **out );
+extern const GUID GUID_MouseJoystick;
+extern HRESULT mousejoy_enum_device( DWORD type, DWORD flags, DIDEVICEINSTANCEW *instance, DWORD version );
+extern HRESULT mousejoy_create_device( struct dinput *dinput, const GUID *guid, IDirectInputDevice8W **out );
 
 struct DevicePlayer {
     GUID instance_guid;
@@ -74,6 +77,10 @@ extern void dinput_mouse_rawinput_hook( IDirectInputDevice8W *iface, WPARAM wpar
                                         RAWINPUT *raw );
 extern void dinput_keyboard_rawinput_hook( IDirectInputDevice8W *iface, WPARAM wparam, LPARAM lparam,
                                            RAWINPUT *raw );
+
+extern void dinput_mousejoy_rawinput_hook( IDirectInputDevice8W *iface, RAWINPUT *raw, BYTE keys_down[3],
+                                           BYTE keys_up[3] );
+extern void dinput_keyboard_press_key( IDirectInputDevice8W *iface, BYTE dik_code, BOOL up );
 
 extern void check_dinput_events(void);
 

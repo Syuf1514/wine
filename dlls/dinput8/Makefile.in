@@ -16,4 +16,5 @@ SOURCES = \
 	joystick_hid.c \
 	keyboard.c \
 	mouse.c \
+	mousejoy.c \
 	version.rc

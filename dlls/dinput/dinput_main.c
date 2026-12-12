@@ -226,7 +226,14 @@ static void input_thread_update_device_list( struct input_thread_state *state )
         RAWINPUTDEVICE *rawinput_device = NULL;
 
         if (device->read_event && device->vtbl->read) continue;
-        switch (GET_DIDEVICE_TYPE( device->instance.dwDevType ))
+        if (is_mousejoy_device( device ))
+        {
+            /* mouse motion and buttons, never captured or kept from the game's windows */
+            if (device->dwCoopLevel & DISCL_BACKGROUND) rawinput_mouse.dwFlags |= RIDEV_INPUTSINK;
+            rawinput_mouse.dwFlags &= ~RIDEV_REMOVE;
+            rawinput_mouse.hwndTarget = di_em_win;
+        }
+        else switch (GET_DIDEVICE_TYPE( device->instance.dwDevType ))
         {
         case DIDEVTYPE_MOUSE:
         case DI8DEVTYPE_MOUSE:
@@ -304,6 +311,26 @@ static LRESULT WINAPI di_em_win_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPAR
             for (i = state->events_count; i < state->devices_count; ++i)
             {
                 struct dinput_device *device = state->devices[i];
+                if (is_mousejoy_device( device ) && ri.header.dwType == RIM_TYPEMOUSE)
+                {
+                    BYTE keys_down[3], keys_up[3];
+                    UINT j, k;
+
+                    dinput_mousejoy_rawinput_hook( &device->IDirectInputDevice8W_iface, &ri, keys_down, keys_up );
+                    for (j = state->events_count; j < state->devices_count; ++j)
+                    {
+                        struct dinput_device *keyboard = state->devices[j];
+                        if (keyboard->instance.dwDevType & DIDEVTYPE_HID) continue;
+                        if (GET_DIDEVICE_TYPE( keyboard->instance.dwDevType ) != DIDEVTYPE_KEYBOARD &&
+                            GET_DIDEVICE_TYPE( keyboard->instance.dwDevType ) != DI8DEVTYPE_KEYBOARD) continue;
+                        for (k = 0; k < 3; k++)
+                        {
+                            if (keys_down[k]) dinput_keyboard_press_key( &keyboard->IDirectInputDevice8W_iface, keys_down[k], FALSE );
+                            if (keys_up[k]) dinput_keyboard_press_key( &keyboard->IDirectInputDevice8W_iface, keys_up[k], TRUE );
+                        }
+                    }
+                    continue;
+                }
                 if (!device->use_raw_input) continue;
                 if (device->instance.dwDevType & DIDEVTYPE_HID) continue;
                 switch (GET_DIDEVICE_TYPE( device->instance.dwDevType ))

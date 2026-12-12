@@ -117,6 +117,25 @@ static void keyboard_handle_event( struct keyboard *impl, DWORD vkey, DWORD scan
     LeaveCriticalSection( &impl->base.crit );
 }
 
+/* Press or release a key on behalf of another device (MouseButtonKeys). */
+void dinput_keyboard_press_key( IDirectInputDevice8W *iface, BYTE dik_code, BOOL up )
+{
+    struct keyboard *impl = impl_from_IDirectInputDevice8W( iface );
+    BYTE new_diks = up ? 0 : 0x80;
+    int index;
+
+    EnterCriticalSection( &impl->base.crit );
+    if (impl->base.device_state[dik_code] != new_diks)
+    {
+        impl->base.device_state[dik_code] = new_diks;
+        TRACE( "mouse button: setting key %02x to %02x\n", dik_code, new_diks );
+        if ((index = dinput_device_object_index_from_id( iface, DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE( dik_code ) )) >= 0)
+            queue_event( iface, index, new_diks, GetCurrentTime(), impl->base.dinput->evsequence++ );
+        if (impl->base.hEvent) SetEvent( impl->base.hEvent );
+    }
+    LeaveCriticalSection( &impl->base.crit );
+}
+
 void dinput_keyboard_rawinput_hook( IDirectInputDevice8W *iface, WPARAM wparam, LPARAM lparam, RAWINPUT *ri )
 {
     struct keyboard *impl = impl_from_IDirectInputDevice8W( iface );
