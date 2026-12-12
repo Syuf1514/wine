@@ -496,6 +496,84 @@ void macdrv_free_gpus(struct macdrv_gpu* gpus)
 }
 
 /***********************************************************************
+ *              macdrv_update_primary_display
+ *
+ * Resolve the PrimaryDisplay setting against the displays online now: sets
+ * primary_display_id and primary_display_origin.  Values: "main" or empty
+ * (the macOS main display, as stock Wine), "external" (the largest display
+ * that is not built in), "builtin", "auto" (external if one is connected,
+ * else main), a CGDirectDisplayID, or part of the display's name.  Falls
+ * back to the main display when nothing matches.  Called at startup, from
+ * macdrv_get_adapters() and on display changes.
+ */
+void macdrv_update_primary_display(void)
+{
+@autoreleasepool
+{
+    CGDirectDisplayID display_ids[16], main_id = CGMainDisplayID(), chosen = main_id;
+    const char *want = primary_display_setting;
+    uint32_t count = 0, i;
+
+    if (want[0] && strcasecmp(want, "main") &&
+        CGGetActiveDisplayList(sizeof(display_ids) / sizeof(display_ids[0]), display_ids, &count) == kCGErrorSuccess)
+    {
+        char *end;
+        unsigned long number = strtoul(want, &end, 0);
+        BOOL builtin = !strcasecmp(want, "builtin");
+
+        if (builtin || !strcasecmp(want, "external") || !strcasecmp(want, "auto"))
+        {
+            uint64_t best_area = 0;
+            for (i = 0; i < count; i++)
+            {
+                uint64_t area;
+                if (!CGDisplayIsBuiltin(display_ids[i]) != !builtin ||
+                    CGDisplayMirrorsDisplay(display_ids[i]) != kCGNullDirectDisplay)
+                    continue;
+                area = (uint64_t)CGDisplayPixelsWide(display_ids[i]) * CGDisplayPixelsHigh(display_ids[i]);
+                if (area > best_area)
+                {
+                    best_area = area;
+                    chosen = display_ids[i];
+                }
+            }
+        }
+        else if (end != want && !*end)
+        {
+            for (i = 0; i < count; i++)
+                if (display_ids[i] == number) chosen = display_ids[i];
+        }
+        else
+        {
+            NSString* name = [NSString stringWithUTF8String:want];
+            for (NSScreen* screen in [NSScreen screens])
+            {
+                NSString* screen_name = nil;
+#if defined(MAC_OS_X_VERSION_10_15) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_15
+                if (@available(macOS 10.15, *))
+                    screen_name = screen.localizedName;
+#endif
+                if (name && screen_name && [screen_name rangeOfString:name options:NSCaseInsensitiveSearch].location != NSNotFound)
+                {
+                    chosen = [[screen deviceDescription][@"NSScreenNumber"] unsignedIntValue];
+                    break;
+                }
+            }
+        }
+    }
+
+    /* A mirror shows another display's content: it can't be primary on its own. */
+    if (CGDisplayMirrorsDisplay(chosen) != kCGNullDirectDisplay)
+        chosen = main_id;
+
+    primary_display_id = chosen;
+    /* CGDisplayBounds() is in global display coordinates: points, y down, the main
+       display's top-left at (0,0).  These are the Mac top-down coordinates Wine uses. */
+    primary_display_origin = CGDisplayBounds(chosen).origin;
+}
+}
+
+/***********************************************************************
  *              macdrv_get_adapters
  *
  * Get a list of adapters under gpu_id. The first adapter is primary if GPU is primary.
@@ -513,6 +591,8 @@ int macdrv_get_adapters(uint64_t gpu_id, struct macdrv_adapter** new_adapters, i
     int adapter_count = 0;
     int ret = -1;
     uint32_t i;
+
+    macdrv_update_primary_display();
 
     if (CGGetOnlineDisplayList(sizeof(display_ids) / sizeof(display_ids[0]), display_ids, &display_id_count)
         != kCGErrorSuccess)
@@ -544,7 +624,7 @@ int macdrv_get_adapters(uint64_t gpu_id, struct macdrv_adapter** new_adapters, i
             adapters[adapter_count].id = display_ids[i];
             adapters[adapter_count].state_flags = DISPLAY_DEVICE_ATTACHED_TO_DESKTOP;
 
-            if (CGDisplayIsMain(display_ids[i]))
+            if (display_ids[i] == primary_display_id)
             {
                 adapters[adapter_count].state_flags |= DISPLAY_DEVICE_PRIMARY_DEVICE;
                 primary_index = adapter_count;
@@ -958,12 +1038,12 @@ int macdrv_get_monitors(CGDirectDisplayID adapter_id, struct macdrv_monitor** ne
                     monitors = realloc_monitors;
                 }
 
-                if (j == 0)
+                if (screen_displayID == primary_display_id)
                     primary_index = monitor_count;
 
                 monitors[monitor_count].id = display_ids[i];
-                monitors[monitor_count].rc_monitor = cgrect_win_from_mac(convert_display_rect(screen.frame, primary_frame));
-                monitors[monitor_count].rc_work = cgrect_win_from_mac(convert_display_rect(screen.visibleFrame, primary_frame));
+                monitors[monitor_count].rc_monitor = cgrect_win_from_mac_screen(convert_display_rect(screen.frame, primary_frame));
+                monitors[monitor_count].rc_work = cgrect_win_from_mac_screen(convert_display_rect(screen.visibleFrame, primary_frame));
 
                 vendor_number = CGDisplayVendorNumber(monitors[monitor_count].id);
                 model_number = CGDisplayModelNumber(monitors[monitor_count].id);

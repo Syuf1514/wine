@@ -58,6 +58,9 @@ bool use_precise_scrolling = true;
 int gl_surface_mode = GL_SURFACE_IN_FRONT_OPAQUE;
 bool retina_enabled = false;
 bool enable_app_nap = false;
+char primary_display_setting[256];
+CGDirectDisplayID primary_display_id;
+CGPoint primary_display_origin;
 
 UINT64 app_icon_callback = 0;
 UINT64 app_quit_request_callback = 0;
@@ -378,6 +381,16 @@ static void setup_options(void)
         retina_enabled = IS_OPTION_TRUE(buffer[0]);
 
     retina_on = retina_enabled;
+
+    /* Don't use appkey here either: every process in the prefix must agree on where
+       the primary monitor is, because the display device cache is shared. */
+    /* @@ Wine registry key: HKCU\Software\Wine\Mac Driver\PrimaryDisplay
+       "main" (default), "external" (the largest other display), a display ID, or
+       (part of) a display's name as macOS shows it. */
+    if (!get_config_key(hkey, NULL, "PrimaryDisplay", buffer, sizeof(buffer)))
+        ntdll_wcstoumbs(buffer, lstrlenW(buffer) + 1, primary_display_setting,
+                        sizeof(primary_display_setting), FALSE);
+    macdrv_update_primary_display();
 
     if (appkey) NtClose(appkey);
     if (hkey) NtClose(hkey);

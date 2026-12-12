@@ -128,6 +128,9 @@ extern CFDictionaryRef localized_strings;
 extern bool retina_enabled;  /* Whether Retina mode is enabled via registry setting. */
 extern bool retina_on;       /* Whether Retina mode is currently active (enabled and display is in default mode). */
 extern bool enable_app_nap;
+extern char primary_display_setting[256]; /* PrimaryDisplay registry setting (UTF-8), empty for the main display. */
+extern CGDirectDisplayID primary_display_id; /* The Mac display that Windows sees as its primary monitor. */
+extern CGPoint primary_display_origin;       /* Its top-left in Mac top-down screen coordinates (points). */
 
 static inline CGRect cgrect_mac_from_win(CGRect rect)
 {
@@ -199,6 +202,39 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
     return point;
 }
 
+/* Screen (absolute) coordinates.  Windows puts its primary monitor at (0,0); Mac top-down
+   coordinates put the main display there.  These differ when the PrimaryDisplay setting
+   picks another display.  The plain helpers above only scale, for window-relative values. */
+static inline CGRect cgrect_mac_from_win_screen(CGRect rect)
+{
+    rect = cgrect_mac_from_win(rect);
+    rect.origin.x += primary_display_origin.x;
+    rect.origin.y += primary_display_origin.y;
+    return rect;
+}
+
+static inline CGRect cgrect_win_from_mac_screen(CGRect rect)
+{
+    rect.origin.x -= primary_display_origin.x;
+    rect.origin.y -= primary_display_origin.y;
+    return cgrect_win_from_mac(rect);
+}
+
+static inline CGPoint cgpoint_mac_from_win_screen(CGPoint point)
+{
+    point = cgpoint_mac_from_win(point);
+    point.x += primary_display_origin.x;
+    point.y += primary_display_origin.y;
+    return point;
+}
+
+static inline CGPoint cgpoint_win_from_mac_screen(CGPoint point)
+{
+    point.x -= primary_display_origin.x;
+    point.y -= primary_display_origin.y;
+    return cgpoint_win_from_mac(point);
+}
+
 extern int macdrv_start_cocoa_app(unsigned long long tickcount);
 extern void macdrv_window_rejected_focus(const struct macdrv_event *event);
 extern void macdrv_beep(void);
@@ -261,6 +297,7 @@ struct macdrv_monitor
 extern int macdrv_set_display_mode(CGDirectDisplayID id, CGDisplayModeRef display_mode);
 extern int macdrv_get_gpus(struct macdrv_gpu** gpus, int* count);
 extern void macdrv_free_gpus(struct macdrv_gpu* gpus);
+extern void macdrv_update_primary_display(void);
 extern int macdrv_get_adapters(uint64_t gpu_id, struct macdrv_adapter** adapters, int* count);
 extern void macdrv_free_adapters(struct macdrv_adapter* adapters);
 extern int macdrv_get_monitors(CGDirectDisplayID adapter_id, struct macdrv_monitor** monitors, int* count);

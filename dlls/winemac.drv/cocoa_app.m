@@ -1426,7 +1426,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
             {
                 if (self.clippingCursor)
                     [clipCursorHandler clipCursorLocation:&point];
-                point = cgpoint_win_from_mac(point);
+                point = cgpoint_win_from_mac_screen(point);
 
                 event = macdrv_create_event(MOUSE_MOVED_ABSOLUTE, targetWindow);
                 event->mouse_moved.x = floor(point.x);
@@ -1571,7 +1571,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
             {
                 macdrv_event* event;
 
-                pt = cgpoint_win_from_mac(pt);
+                pt = cgpoint_win_from_mac_screen(pt);
 
                 event = macdrv_create_event(MOUSE_BUTTON, window);
                 event->mouse_button.button = [theEvent buttonNumber];
@@ -1654,7 +1654,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
                 double x, y;
                 BOOL continuous = FALSE;
 
-                pt = cgpoint_win_from_mac(pt);
+                pt = cgpoint_win_from_mac_screen(pt);
 
                 event = macdrv_create_event(MOUSE_SCROLL, window);
                 event->mouse_scroll.x = floor(pt.x);
@@ -2194,6 +2194,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
     - (void)applicationDidChangeScreenParameters:(NSNotification *)notification
     {
         primaryScreenHeightValid = FALSE;
+        macdrv_update_primary_display();
         [self sendDisplaysChanged:FALSE];
         [self adjustWindowLevels];
 
@@ -2509,7 +2510,7 @@ int macdrv_get_cursor_position(CGPoint *pos)
     OnMainThread(^{
         NSPoint location = [NSEvent mouseLocation];
         location = [[WineApplicationController sharedController] flippedMouseLocation:location];
-        *pos = cgpoint_win_from_mac(NSPointToCGPoint(location));
+        *pos = cgpoint_win_from_mac_screen(NSPointToCGPoint(location));
     });
 
     return TRUE;
@@ -2526,7 +2527,7 @@ int macdrv_set_cursor_position(CGPoint pos)
     __block int ret;
 
     OnMainThread(^{
-        ret = [[WineApplicationController sharedController] setCursorPosition:cgpoint_mac_from_win(pos)];
+        ret = [[WineApplicationController sharedController] setCursorPosition:cgpoint_mac_from_win_screen(pos)];
     });
 
     return ret;
@@ -2549,7 +2550,7 @@ int macdrv_clip_cursor(CGRect r)
         CGRect rect = r;
 
         if (!CGRectIsInfinite(rect))
-            rect = cgrect_mac_from_win(rect);
+            rect = cgrect_mac_from_win_screen(rect);
 
         if (!CGRectIsInfinite(rect))
         {

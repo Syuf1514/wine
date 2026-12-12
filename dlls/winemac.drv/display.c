@@ -757,14 +757,14 @@ LONG macdrv_ChangeDisplaySettings(LPDEVMODEW displays, LPCWSTR primary_name, HWN
 
     init_original_display_mode();
 
-    /* TODO: support displays other than the main one */
-    display_modes = copy_display_modes(CGMainDisplayID(), FALSE);
+    /* TODO: support displays other than the primary one (PrimaryDisplay setting, else the main display) */
+    display_modes = copy_display_modes(primary_display_id, FALSE);
     if (!display_modes)
         return DISP_CHANGE_FAILED;
 
     bpp = get_default_bpp();
 
-    desc = create_original_display_mode_descriptor(CGMainDisplayID());
+    desc = create_original_display_mode_descriptor(primary_display_id);
 
     for (mode = displays; mode->dmSize && !ret; mode = NEXT_DEVMODEW(mode))
     {
@@ -794,7 +794,7 @@ LONG macdrv_ChangeDisplaySettings(LPDEVMODEW displays, LPCWSTR primary_name, HWN
                 bpp, mode->dmDisplayFrequency);
             ret = DISP_CHANGE_BADMODE;
         }
-        else if (!macdrv_set_display_mode(CGMainDisplayID(), best_display_mode))
+        else if (!macdrv_set_display_mode(primary_display_id, best_display_mode))
         {
             WARN("Failed to set display mode\n");
             ret = DISP_CHANGE_FAILED;
@@ -922,14 +922,14 @@ BOOL macdrv_GetDeviceGammaRamp(PHYSDEV dev, LPVOID ramp)
     TRACE("dev %p ramp %p\n", dev, ramp);
 
     /* TODO: support displays other than the main one */
-    mac_entries = CGDisplayGammaTableCapacity(CGMainDisplayID());
+    mac_entries = CGDisplayGammaTableCapacity(primary_display_id);
     red = malloc(mac_entries * sizeof(red[0]) * 3);
     if (!red)
         goto done;
     green = red + mac_entries;
     blue = green + mac_entries;
 
-    err = CGGetDisplayTransferByTable(CGMainDisplayID(), mac_entries, red, green,
+    err = CGGetDisplayTransferByTable(primary_display_id, mac_entries, red, green,
                                       blue, &mac_entries);
     if (err != kCGErrorSuccess)
     {
@@ -1015,7 +1015,7 @@ BOOL macdrv_SetDeviceGammaRamp(PHYSDEV dev, LPVOID ramp)
     }
 
     /* TODO: support displays other than the main one */
-    err = CGSetDisplayTransferByTable(CGMainDisplayID(), win_entries, red, green, blue);
+    err = CGSetDisplayTransferByTable(primary_display_id, win_entries, red, green, blue);
     if (err != kCGErrorSuccess)
         WARN("failed to set display gamma table: %d\n", err);
 
