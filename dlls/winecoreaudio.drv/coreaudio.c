@@ -221,6 +221,68 @@ static NTSTATUS unix_main_loop(void *args)
     return STATUS_SUCCESS;
 }
 
+/* Capture (microphone) access is off unless the user opts in with
+ * HKCU\\Software\\Wine\\Drivers\\winecoreaudio "EnableInput"=dword:1.
+ * Merely creating an input AudioUnit makes macOS ask for microphone permission,
+ * which a game that never records should not do. */
+static BOOL capture_enabled(void)
+{
+    static const WCHAR keyW[] = {'S','o','f','t','w','a','r','e','\\','W','i','n','e','\\',
+        'D','r','i','v','e','r','s','\\','w','i','n','e','c','o','r','e','a','u','d','i','o'};
+    static const WCHAR valueW[] = {'E','n','a','b','l','e','I','n','p','u','t'};
+    static int enabled = -1;
+    DWORD_PTR sid_data[(sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE) / sizeof(DWORD_PTR)];
+    char info_buf[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + sizeof(DWORD)];
+    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)info_buf;
+    UNICODE_STRING nameW;
+    OBJECT_ATTRIBUTES attr;
+    WCHAR bufferW[256];
+    char buffer[256];
+    HANDLE hkcu = 0, key = 0;
+    DWORD i, len = sizeof(sid_data);
+    SID *sid;
+
+    if (enabled >= 0) return enabled;
+    enabled = 0;
+
+    if (NtQueryInformationToken(GetCurrentThreadEffectiveToken(), TokenUser, sid_data, len, &len))
+        return enabled;
+    sid = ((TOKEN_USER *)sid_data)->User.Sid;
+    len = snprintf(buffer, sizeof(buffer), "\\Registry\\User\\S-%u-%u", sid->Revision,
+                  (unsigned)MAKELONG(MAKEWORD(sid->IdentifierAuthority.Value[5], sid->IdentifierAuthority.Value[4]),
+                                     MAKEWORD(sid->IdentifierAuthority.Value[3], sid->IdentifierAuthority.Value[2])));
+    for (i = 0; i < sid->SubAuthorityCount; i++)
+        len += snprintf(buffer + len, sizeof(buffer) - len, "-%u", (unsigned)sid->SubAuthority[i]);
+    for (i = 0; i < len; i++) bufferW[i] = (unsigned char)buffer[i];
+
+    attr.Length = sizeof(attr);
+    attr.Attributes = 0;
+    attr.SecurityDescriptor = NULL;
+    attr.SecurityQualityOfService = NULL;
+    attr.ObjectName = &nameW;
+
+    nameW.Buffer = bufferW;
+    nameW.Length = nameW.MaximumLength = len * sizeof(WCHAR);
+    attr.RootDirectory = 0;
+    if (NtOpenKeyEx(&hkcu, KEY_READ, &attr, 0)) return enabled;
+
+    nameW.Buffer = (WCHAR *)keyW;
+    nameW.Length = nameW.MaximumLength = sizeof(keyW);
+    attr.RootDirectory = hkcu;
+    if (!NtOpenKeyEx(&key, KEY_READ, &attr, 0))
+    {
+        nameW.Buffer = (WCHAR *)valueW;
+        nameW.Length = nameW.MaximumLength = sizeof(valueW);
+        if (!NtQueryValueKey(key, &nameW, KeyValuePartialInformation, info, sizeof(info_buf), &len)
+            && info->Type == REG_DWORD && info->DataLength == sizeof(DWORD))
+            enabled = *(DWORD *)info->Data != 0;
+        NtClose(key);
+    }
+    NtClose(hkcu);
+    TRACE("capture %s\n", enabled ? "enabled" : "disabled (EnableInput not set)");
+    return enabled;
+}
+
 static NTSTATUS unix_get_endpoint_ids(void *args)
 {
     struct get_endpoint_ids_params *params = args;
@@ -240,6 +302,11 @@ static NTSTATUS unix_get_endpoint_ids(void *args)
 
     params->num = 0;
     params->default_idx = 0;
+
+    if(params->flow == eCapture && !capture_enabled()){
+        params->result = S_OK;  /* no capture endpoints: nothing can open the microphone */
+        return STATUS_SUCCESS;
+    }
 
     addr.mScope = kAudioObjectPropertyScopeGlobal;
     addr.mElement = kAudioObjectPropertyElementMain;
@@ -289,6 +356,15 @@ static NTSTATUS unix_get_endpoint_ids(void *args)
 
     for(i = 0; i < num_devices; i++){
         if(!device_has_channels(devices[i], params->flow)) continue;
+
+        /* An output unit on a device that also has input (a virtual meeting device, a headset in
+         * call mode) makes macOS check microphone access, even with input disabled. Without
+         * EnableInput, offer such a device for output only when it is the system default. */
+        if(params->flow == eRender && devices[i] != default_id && !capture_enabled()
+           && device_has_channels(devices[i], eCapture)){
+            TRACE("skipping output device %u: it has input channels\n", (unsigned int)devices[i]);
+            continue;
+        }
 
         addr.mSelector = kAudioObjectPropertyName;
         size = sizeof(CFStringRef);
@@ -504,6 +580,11 @@ static AudioComponentInstance get_audiounit(EDataFlow dataflow, AudioDeviceID ad
     AudioComponent comp;
     AudioComponentDescription desc;
     OSStatus sc;
+
+    if(dataflow == eCapture && !capture_enabled()){
+        WARN("capture is disabled (HKCU\\Software\\Wine\\Drivers\\winecoreaudio EnableInput)\n");
+        return NULL;
+    }
 
     memset(&desc, 0, sizeof(desc));
     desc.componentType = kAudioUnitType_Output;
