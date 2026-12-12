@@ -211,7 +211,8 @@ __ASM_GLOBAL_FUNC( syscall_32to64,
                    "movl %edx,4(%rsp)\n\t"
                    "movl 0xc4(%r13),%r14d\n\t"  /* context->Esp */
                    "xchgq %r14,%rsp\n\t"
-                   "ljmp *(%r14)\n"
+                   "pushq (%r14)\n\t"          /* Eip, SegCs; a far return, not ljmp *(%r14): see init_thunk() */
+                   ".byte 0xcb\n"
                    ".Lsyscall_32to64_return:\n\t"
                    "movq %rsp,%r14\n\t"
                    "movl 0xa8(%r13),%edx\n\t"   /* context->Edx */
@@ -271,7 +272,8 @@ __ASM_GLOBAL_FUNC( unix_call_32to64,
                    "movl %edx,4(%rsp)\n\t"
                    "movl 0xc4(%r13),%r14d\n\t"  /* context->Esp */
                    "xchgq %r14,%rsp\n\t"
-                   "ljmp *(%r14)" )
+                   "pushq (%r14)\n\t"          /* Eip, SegCs; a far return, not ljmp *(%r14): see init_thunk() */
+                   ".byte 0xcb" )
 
 
 /**********************************************************************
@@ -297,6 +299,27 @@ __ASM_GLOBAL_FUNC( BTCpuSimulate,
                    "movl ss32_sel(%rip),%eax\n\t"
                    "movl %eax,0xc8(%r13)\n\t"   /* context->SegSs */
                    "jmp syscall_32to64_return\n" )
+
+
+/**********************************************************************
+ *           init_thunk
+ *
+ * The 32-bit code that switches to 64-bit code: push cs64_sel; push target; lret.
+ * Rosetta 2 (macOS 26) sometimes ran the target of an indirect far jump
+ * (ljmp *m16:32, used before) in 32-bit mode, which crashed on the first
+ * RIP-relative instruction there.
+ */
+static void init_thunk( struct thunk_32to64 *thunk, void *target )
+{
+    BYTE *code = (BYTE *)thunk;
+
+    code[0] = 0x68;  /* pushl $cs64_sel */
+    *(DWORD *)(code + 1) = cs64_sel;
+    code[5] = 0x68;  /* pushl $target */
+    *(DWORD *)(code + 6) = PtrToUlong( target );
+    code[10] = 0xcb;  /* lret */
+    code[11] = 0xcc;
+}
 
 
 /**********************************************************************
@@ -336,17 +359,8 @@ NTSTATUS WINAPI BTCpuProcessInit(void)
     cs32_sel = context_i386.SegCs;
     ss32_sel = context_i386.SegSs;
 
-    thunk->syscall_thunk.ljmp  = 0xff;
-    thunk->syscall_thunk.modrm = 0x2d;
-    thunk->syscall_thunk.op    = PtrToUlong( &thunk->syscall_thunk.addr );
-    thunk->syscall_thunk.addr  = PtrToUlong( syscall_32to64 );
-    thunk->syscall_thunk.cs    = cs64_sel;
-
-    thunk->unix_thunk.ljmp  = 0xff;
-    thunk->unix_thunk.modrm = 0x2d;
-    thunk->unix_thunk.op    = PtrToUlong( &thunk->unix_thunk.addr );
-    thunk->unix_thunk.addr  = PtrToUlong( unix_call_32to64 );
-    thunk->unix_thunk.cs    = cs64_sel;
+    init_thunk( &thunk->syscall_thunk, syscall_32to64 );
+    init_thunk( &thunk->unix_thunk, unix_call_32to64 );
 
     NtProtectVirtualMemory( GetCurrentProcess(), (void **)&thunk, &size, PAGE_EXECUTE_READ, &old_prot );
     return STATUS_SUCCESS;
