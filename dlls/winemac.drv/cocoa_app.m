@@ -703,21 +703,23 @@ static NSString* WineLocalizedString(unsigned int stringID)
     {
         if (capture_displays_for_fullscreen && [NSApp isActive])
         {
-            BOOL anyFullscreen = FALSE;
+            WineWindow* fullscreenWindow = nil;
             NSNumber* windowNumber;
             for (windowNumber in [NSWindow windowNumbersWithOptions:0])
             {
                 WineWindow* window = (WineWindow*)[NSApp windowWithWindowNumber:[windowNumber integerValue]];
                 if ([window isKindOfClass:[WineWindow class]] && window.fullscreen)
                 {
-                    anyFullscreen = TRUE;
+                    fullscreenWindow = window;
                     break;
                 }
             }
 
-            if (anyFullscreen)
+            if (fullscreenWindow)
             {
-                if ([self areDisplaysCaptured] || CGCaptureAllDisplays() == CGDisplayNoErr)
+                NSNumber* screenNumber = [[fullscreenWindow.screen deviceDescription] objectForKey:@"NSScreenNumber"];
+                CGDirectDisplayID displayID = screenNumber ? [screenNumber unsignedIntValue] : primary_display_id;
+                if ([self captureDisplay:displayID])
                     displaysCapturedForFullscreen = TRUE;
             }
             else if (displaysCapturedForFullscreen)
@@ -868,8 +870,7 @@ static NSString* WineLocalizedString(unsigned int stringID)
 
             BOOL active = [NSApp isActive];
 
-            if ([originalDisplayModes count] || displaysCapturedForFullscreen ||
-                !active || CGCaptureAllDisplays() == CGDisplayNoErr)
+            if (!active || [self captureDisplay:displayID])
             {
                 if (active)
                 {
@@ -917,6 +918,14 @@ static NSString* WineLocalizedString(unsigned int stringID)
             [self adjustWindowLevels];
 
         return ret;
+    }
+
+    /* Capture just the display that goes fullscreen or changes mode, not
+     * every display: the user's other screens stay visible and usable.
+     * CGReleaseAllDisplays() still releases whatever this process captured. */
+    - (BOOL) captureDisplay:(CGDirectDisplayID)displayID
+    {
+        return CGDisplayIsCaptured(displayID) || CGDisplayCapture(displayID) == CGDisplayNoErr;
     }
 
     - (BOOL) areDisplaysCaptured
