@@ -1510,7 +1510,15 @@ static INT_PTR CALLBACK wait_dlgproc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp 
 
 static HWND show_wait_window(void)
 {
-    HWND hwnd = CreateDialogParamW( GetModuleHandleW(0), MAKEINTRESOURCEW(IDD_WAITDLG), 0,
+    DWORD show = 0, size = sizeof(show);
+    HWND hwnd;
+
+    /* off unless HKCU\\Software\\Wine\\WineBoot "ShowUpdateWindow" is a nonzero DWORD: prefix updates run unattended */
+    if (RegGetValueW( HKEY_CURRENT_USER, L"Software\\Wine\\WineBoot", L"ShowUpdateWindow", RRF_RT_REG_DWORD,
+                      NULL, &show, &size ) || !show)
+        return 0;
+
+    hwnd = CreateDialogParamW( GetModuleHandleW(0), MAKEINTRESOURCEW(IDD_WAITDLG), 0,
                                     wait_dlgproc, (LPARAM)prettyprint_configdir() );
     ShowWindow( hwnd, SW_SHOWNORMAL );
     return hwnd;

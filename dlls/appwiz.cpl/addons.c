@@ -622,6 +622,22 @@ static void append_url_params( WCHAR *url )
     MultiByteToWideChar(CP_ACP, 0, p_wine_get_version ? p_wine_get_version() : 0, -1, url+len, size/sizeof(WCHAR)-len);
 }
 
+/* The download dialog is off unless HKCU\\Software\\Wine\\$config_key "DownloadPrompt" is a nonzero DWORD:
+ * a prefix update (wineboot) must not stop on a dialog nobody asked for. Local packages still install. */
+static BOOL download_prompt_enabled(void)
+{
+    DWORD value = 0, size = sizeof(value);
+    HKEY hkey = open_config_key();
+
+    if (hkey)
+    {
+        if (RegGetValueW(hkey, NULL, L"DownloadPrompt", RRF_RT_REG_DWORD, NULL, &value, &size)) value = 0;
+        RegCloseKey(hkey);
+    }
+    if (!value) TRACE("no download prompt for %s (DownloadPrompt not set)\n", debugstr_w(addon->config_key));
+    return value != 0;
+}
+
 static LPWSTR get_url(void)
 {
     DWORD size = INTERNET_MAX_URL_LENGTH*sizeof(WCHAR);
@@ -771,6 +787,7 @@ BOOL install_addon(addon_t addon_type)
     if (install_from_registered_dir() == INSTALL_NEXT
         && install_from_default_dir() == INSTALL_NEXT
         && install_from_cache() == INSTALL_NEXT
+        && download_prompt_enabled()
         && (url = get_url()))
         DialogBoxW(hInst, addon->dialog_template, 0, installer_proc);
 
