@@ -38,6 +38,27 @@
 #include "wine/list.h"
 #include "wine/wined3d.h"
 
+/* DrawPrimitive() batching (device.c). Every ddraw entry point that touches
+ * wined3d takes the wined3d mutex first; taking it through ddraw_mutex_lock()
+ * draws the pending batch before anything else can change state, read the
+ * render target or present. */
+struct d3d_device;
+extern struct d3d_device *ddraw_batch_device;
+void d3d_device_flush_batch(void);
+
+static inline void ddraw_mutex_lock_nobatch(void)
+{
+    wined3d_mutex_lock();
+}
+
+static inline void ddraw_mutex_lock(void)
+{
+    wined3d_mutex_lock();
+    if (ddraw_batch_device)
+        d3d_device_flush_batch();
+}
+#define wined3d_mutex_lock ddraw_mutex_lock
+
 extern const struct wined3d_parent_ops ddraw_null_wined3d_parent_ops;
 extern DWORD force_refresh_rate;
 
@@ -333,6 +354,14 @@ struct d3d_device
     struct ddraw_surface *target, *target_ds;
 
     struct wined3d_streaming_buffer vertex_buffer, index_buffer;
+
+    /* Consecutive DrawPrimitive() calls that share all state, kept as one
+     * triangle list until something else uses the device (see
+     * ddraw_mutex_lock()). */
+    BYTE *batch_data;
+    unsigned int batch_size, batch_capacity;
+    DWORD batch_fvf;
+    unsigned int batch_stride;
 
     /* Viewport management */
     struct list viewport_list;

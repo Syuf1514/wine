@@ -281,6 +281,7 @@ static ULONG WINAPI d3d_device_inner_Release(IUnknown *iface)
 
         wined3d_streaming_buffer_cleanup(&This->index_buffer);
         wined3d_streaming_buffer_cleanup(&This->vertex_buffer);
+        free(This->batch_data);
 
         wined3d_device_context_set_rendertarget_views(This->immediate_context, 0, 1, &null_rtv, FALSE);
 
@@ -2540,6 +2541,38 @@ static HRESULT WINAPI d3d_device2_GetRenderState(IDirect3DDevice2 *iface,
  *  Value: Value to assign to that state
  *
  *****************************************************************************/
+/* Whether setting a plain render state to this value would change nothing,
+ * by the same test as wined3d_stateblock_set_render_state(). Called with the
+ * wined3d mutex held. */
+static BOOL d3d_device_render_state_unchanged(const struct d3d_device *device,
+        D3DRENDERSTATETYPE state, DWORD value)
+{
+    enum wined3d_render_state wined3d_state;
+
+    switch (state)
+    {
+        case D3DRENDERSTATE_TEXTUREMAG:
+        case D3DRENDERSTATE_TEXTUREMIN:
+        case D3DRENDERSTATE_TEXTUREADDRESS:
+        case D3DRENDERSTATE_TEXTUREADDRESSU:
+        case D3DRENDERSTATE_TEXTUREADDRESSV:
+        case D3DRENDERSTATE_BORDERCOLOR:
+        case D3DRENDERSTATE_TEXTUREHANDLE:
+        case D3DRENDERSTATE_TEXTUREMAPBLEND:
+            return FALSE;
+        default:
+            break;
+    }
+    if (state >= D3DRENDERSTATE_STIPPLEPATTERN00 && state <= D3DRENDERSTATE_STIPPLEPATTERN31)
+        return FALSE;
+    if (device->update_state != device->state)
+        return FALSE;
+    wined3d_state = wined3d_render_state_from_ddraw(state);
+    if (wined3d_state > WINEHIGHEST_RENDER_STATE)
+        return FALSE;
+    return device->stateblock_state->rs[wined3d_state] == value;
+}
+
 static HRESULT d3d_device7_SetRenderState(IDirect3DDevice7 *iface,
         D3DRENDERSTATETYPE state, DWORD value)
 {
@@ -2548,7 +2581,16 @@ static HRESULT d3d_device7_SetRenderState(IDirect3DDevice7 *iface,
 
     TRACE("iface %p, state %#x, value %#lx.\n", iface, state, value);
 
-    wined3d_mutex_lock();
+    ddraw_mutex_lock_nobatch();
+    if (d3d_device_render_state_unchanged(device, state, value))
+    {
+        /* Nothing changes, so a pending batch of draws can go on. */
+        wined3d_mutex_unlock();
+        return D3D_OK;
+    }
+    if (ddraw_batch_device)
+        d3d_device_flush_batch();
+
     /* Some render states need special care */
     switch (state)
     {
@@ -2751,6 +2793,20 @@ static HRESULT WINAPI d3d_device3_SetRenderState(IDirect3DDevice3 *iface,
     {
         WARN("Unhandled state %#x.\n", state);
         return DDERR_INVALIDPARAMS;
+    }
+
+    switch (state)
+    {
+        case D3DRENDERSTATE_TEXTUREHANDLE:
+        case D3DRENDERSTATE_TEXTUREMAPBLEND:
+        case D3DRENDERSTATE_LIGHTING:
+        case D3DRENDERSTATE_NORMALIZENORMALS:
+        case D3DRENDERSTATE_LOCALVIEWER:
+            break;
+        default:
+            /* d3d7 takes the lock itself, and keeps a pending batch of draws
+             * going if nothing changes. */
+            return IDirect3DDevice7_SetRenderState(&device->IDirect3DDevice7_iface, state, value);
     }
 
     wined3d_mutex_lock();
@@ -3465,6 +3521,119 @@ void d3d_device_apply_state(struct d3d_device *device, BOOL clear_state)
     d3d_device_sync_surfaces(device);
 }
 
+/* DrawPrimitive() batching.
+ *
+ * Old games draw a polygon at a time: Kao the Kangaroo sends 15000+
+ * DrawPrimitive() calls a second, triangle fans and strips of 3-5 vertices,
+ * with no state change between most of them. Each call costs a vertex upload
+ * and a draw in wined3d, and that cost, not the GPU, limits the frame rate
+ * (on macOS GL especially). So consecutive fans, strips and lists of the same
+ * vertex format are turned into one triangle list on the CPU and drawn with
+ * one call: when a different draw comes, or when any other ddraw call takes
+ * the wined3d mutex (ddraw_mutex_lock()): a state change, a texture, a lock,
+ * a blit, EndScene, a flip. Render states set to the value they already have
+ * don't end a batch.
+ *
+ * Triangles keep their winding and their first vertex (the one flat shading
+ * uses, with GL's first-vertex convention as wined3d sets it). */
+struct d3d_device *ddraw_batch_device;
+
+#define DDRAW_BATCH_MAX_SIZE (256 * 1024)
+
+void d3d_device_flush_batch(void)
+{
+    struct d3d_device *device = ddraw_batch_device;
+    unsigned int vb_pos;
+
+    ddraw_batch_device = NULL;
+    if (!device || !device->batch_size)
+        return;
+
+    if (SUCCEEDED(wined3d_streaming_buffer_upload(device->wined3d_device, &device->vertex_buffer,
+            device->batch_data, device->batch_size, device->batch_stride, &vb_pos))
+            && SUCCEEDED(wined3d_stateblock_set_stream_source(device->state, 0,
+            device->vertex_buffer.buffer, 0, device->batch_stride)))
+    {
+        wined3d_stateblock_set_vertex_declaration(device->state, ddraw_find_decl(device->ddraw, device->batch_fvf));
+        wined3d_device_context_set_primitive_type(device->immediate_context, WINED3D_PT_TRIANGLELIST, 0);
+        d3d_device_apply_state(device, FALSE);
+        wined3d_device_context_draw(device->immediate_context, vb_pos / device->batch_stride,
+                device->batch_size / device->batch_stride, 0, 0);
+    }
+    device->batch_size = 0;
+}
+
+/* Adds a draw to the batch, if it can be batched. Called with the wined3d
+ * mutex held. */
+static BOOL d3d_device_batch_draw(struct d3d_device *device, D3DPRIMITIVETYPE primitive_type,
+        DWORD fvf, unsigned int stride, const BYTE *vertices, unsigned int vertex_count)
+{
+    unsigned int triangle_count, i, size;
+    BYTE *dst;
+
+    switch (primitive_type)
+    {
+        case D3DPT_TRIANGLELIST:
+            triangle_count = vertex_count / 3;
+            break;
+        case D3DPT_TRIANGLESTRIP:
+        case D3DPT_TRIANGLEFAN:
+            triangle_count = vertex_count >= 3 ? vertex_count - 2 : 0;
+            break;
+        default:
+            return FALSE;
+    }
+    if (!triangle_count)
+        return FALSE;
+    size = triangle_count * 3 * stride;
+    if (size > DDRAW_BATCH_MAX_SIZE)
+        return FALSE;
+
+    if (ddraw_batch_device && (ddraw_batch_device != device || device->batch_fvf != fvf
+            || device->batch_size + size > DDRAW_BATCH_MAX_SIZE))
+        d3d_device_flush_batch();
+
+    if (!device->batch_data)
+    {
+        if (!(device->batch_data = malloc(DDRAW_BATCH_MAX_SIZE)))
+            return FALSE;
+        device->batch_capacity = DDRAW_BATCH_MAX_SIZE;
+    }
+
+    device->batch_fvf = fvf;
+    device->batch_stride = stride;
+    dst = device->batch_data + device->batch_size;
+
+#define DDRAW_BATCH_VERTEX(n) do { memcpy(dst, vertices + (n) * stride, stride); dst += stride; } while (0)
+    switch (primitive_type)
+    {
+        case D3DPT_TRIANGLELIST:
+            memcpy(dst, vertices, size);
+            break;
+        case D3DPT_TRIANGLESTRIP:
+            for (i = 0; i < triangle_count; ++i)
+            {
+                DDRAW_BATCH_VERTEX(i);
+                DDRAW_BATCH_VERTEX(i & 1 ? i + 2 : i + 1);
+                DDRAW_BATCH_VERTEX(i & 1 ? i + 1 : i + 2);
+            }
+            break;
+        default: /* D3DPT_TRIANGLEFAN */
+            for (i = 0; i < triangle_count; ++i)
+            {
+                DDRAW_BATCH_VERTEX(i + 1);
+                DDRAW_BATCH_VERTEX(i + 2);
+                DDRAW_BATCH_VERTEX(0);
+            }
+            break;
+    }
+#undef DDRAW_BATCH_VERTEX
+
+    device->batch_size += size;
+    ddraw_batch_device = device;
+    return TRUE;
+}
+
 static HRESULT d3d_device7_DrawPrimitive(IDirect3DDevice7 *iface,
         D3DPRIMITIVETYPE primitive_type, DWORD fvf, void *vertices,
         DWORD vertex_count, DWORD flags)
@@ -3486,7 +3655,15 @@ static HRESULT d3d_device7_DrawPrimitive(IDirect3DDevice7 *iface,
     stride = get_flexible_vertex_size(fvf);
     size = vertex_count * stride;
 
-    wined3d_mutex_lock();
+    ddraw_mutex_lock_nobatch();
+
+    if (d3d_device_batch_draw(device, primitive_type, fvf, stride, vertices, vertex_count))
+    {
+        wined3d_mutex_unlock();
+        return D3D_OK;
+    }
+    if (ddraw_batch_device)
+        d3d_device_flush_batch();
 
     if (FAILED(hr = wined3d_streaming_buffer_upload(device->wined3d_device,
             &device->vertex_buffer, vertices, size, stride, &vb_pos)))
@@ -3536,7 +3713,13 @@ static void setup_lighting(const struct d3d_device *device, DWORD fvf, DWORD fla
     if (!device->material || !(fvf & D3DFVF_NORMAL) || (flags & D3DDP_DONOTLIGHT))
         enable = FALSE;
 
+    /* Unchanged: keep a pending batch of draws going. Changed: draw it first,
+     * under the lock (which ddraw_mutex_lock() does). */
+    if (device->stateblock_state->rs[WINED3D_RS_LIGHTING] == enable)
+        return;
+    wined3d_mutex_lock();
     wined3d_stateblock_set_render_state(device->state, WINED3D_RS_LIGHTING, enable);
+    wined3d_mutex_unlock();
 }
 
 
