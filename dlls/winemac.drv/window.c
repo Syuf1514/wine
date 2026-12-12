@@ -794,7 +794,18 @@ void activate_on_following_focus(void)
  */
 static void set_app_icon(void)
 {
-    CFArrayRef images = create_app_icon_images();
+    const char *keep = getenv("CELLAR_APP_ICON");
+    CFArrayRef images;
+
+    /* CELLAR_APP_ICON=1: the program runs inside a launcher app with its own icon; keep it in the Dock */
+    if (keep && *keep && *keep != '0')
+    {
+        TRACE("keeping the app's own Dock icon (CELLAR_APP_ICON)\n");
+        return;
+    }
+
+    TRACE("setting the Dock icon from the program's own icons\n");
+    images = create_app_icon_images();
     if (images)
     {
         macdrv_set_application_icon(images);
