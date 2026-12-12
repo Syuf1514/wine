@@ -38,4 +38,4 @@ INTERNAL_VAR(AlwaysShowThunks,          FALSE,  NULL,           dbg_itype_unsign
 INTERNAL_VAR(AlsoDebugProcChild,        FALSE,  NULL,           dbg_itype_unsigned_int32)
 
    /* automatic invocation on failure */
-INTERNAL_VAR(ShowCrashDialog,           TRUE,   NULL,           dbg_itype_unsigned_int32)
+INTERNAL_VAR(ShowCrashDialog,           FALSE,   NULL,           dbg_itype_unsigned_int32)
