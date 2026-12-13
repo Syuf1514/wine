@@ -3028,7 +3028,32 @@ void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
     }
     else if (dst_bo && !src_bo)
     {
-        if ((map_flags & WINED3D_MAP_DISCARD) && (dst_bo->flags & GL_MAP_WRITE_BIT))
+        if ((map_flags & WINED3D_MAP_UNSYNC_UPLOAD) && range_count == 1 && !dst_bo->memory
+                && !dst_bo->b.map_ptr && gl_info->supported[ARB_MAP_BUFFER_RANGE])
+        {
+            GLintptr offset = dst_bo->b.buffer_offset + (GLintptr)dst->addr + ranges[0].offset;
+
+            wined3d_context_gl_bind_bo(context_gl, dst_bo->binding, dst_bo->id);
+            if (map_flags & WINED3D_MAP_ORPHAN)
+                GL_EXTCALL(glBufferData(dst_bo->binding, dst_bo->size, NULL, dst_bo->usage));
+            if ((dst_ptr = GL_EXTCALL(glMapBufferRange(dst_bo->binding, offset, ranges[0].size,
+                    GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT
+                    | GL_MAP_FLUSH_EXPLICIT_BIT))))
+            {
+                memcpy(dst_ptr, src->addr + ranges[0].offset, ranges[0].size);
+                GL_EXTCALL(glFlushMappedBufferRange(dst_bo->binding, 0, ranges[0].size));
+                GL_EXTCALL(glUnmapBuffer(dst_bo->binding));
+            }
+            else
+            {
+                GL_EXTCALL(glBufferSubData(dst_bo->binding, offset, ranges[0].size, src->addr + ranges[0].offset));
+            }
+            wined3d_context_gl_bind_bo(context_gl, dst_bo->binding, 0);
+            checkGLcall("unsynchronized buffer upload");
+
+            wined3d_context_gl_reference_bo(context_gl, dst_bo);
+        }
+        else if ((map_flags & WINED3D_MAP_DISCARD) && (dst_bo->flags & GL_MAP_WRITE_BIT))
         {
             dst_ptr = wined3d_context_gl_map_bo_address(context_gl, dst, dst_bo->size, map_flags);
             memcpy(dst_ptr, src->addr, dst_bo->size);

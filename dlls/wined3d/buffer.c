@@ -876,6 +876,30 @@ void wined3d_buffer_update_sub_resource(struct wined3d_buffer *buffer, struct wi
         if (upload_bo->addr.buffer_object->map_ptr)
             wined3d_context_unmap_bo_address(context, (const struct wined3d_bo_address *)&upload_bo->addr, 1, &range);
     }
+    else if ((flags & (UPLOAD_BO_NOOVERWRITE | UPLOAD_BO_DISCARD)) && !upload_bo->addr.buffer_object
+            && buffer->buffer_object && buffer->buffer_object->refcount == 1)
+    {
+        /* A write-only NOOVERWRITE or DISCARD map that went through heap
+         * memory (no persistent maps): the application promised not to touch
+         * data that queued draws still use, or discarded it all, so write the
+         * range without synchronizing with the GPU (after a DISCARD, into new
+         * storage). glBufferSubData() into a buffer the GPU still reads would
+         * make the driver serialize, e.g. split the render pass on macOS. */
+        uint32_t map_flags = WINED3D_MAP_WRITE | WINED3D_MAP_UNSYNC_UPLOAD;
+        struct wined3d_bo_address dst_addr;
+        struct wined3d_range range;
+        DWORD dst_location;
+
+        if (flags & UPLOAD_BO_DISCARD)
+            map_flags |= WINED3D_MAP_ORPHAN;
+        dst_location = wined3d_buffer_get_memory(buffer, context, &dst_addr);
+        dst_addr.addr += offset;
+        range.offset = 0;
+        range.size = size;
+        wined3d_context_copy_bo_address(context, &dst_addr, (const struct wined3d_bo_address *)&upload_bo->addr,
+                1, &range, map_flags);
+        wined3d_buffer_invalidate_range(buffer, ~dst_location, offset, size);
+    }
     else
     {
         wined3d_buffer_copy_bo_address(buffer, context, offset, &upload_bo->addr, size);

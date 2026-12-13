@@ -3172,6 +3172,34 @@ static bool wined3d_cs_map_upload_bo(struct wined3d_device_context *context, str
             return false;
         }
 
+        /* Without persistent maps (OpenGL without ARB_buffer_storage, which
+         * is every GL on macOS) a DISCARD map can't get a mapped BO on this
+         * thread, and a NOOVERWRITE map finds the BO unmapped, so both would
+         * go through the CS: wait until the CS is done with the buffer, map
+         * all of it there and wait again to unmap it. For write-only buffer
+         * maps, hand out heap memory for the mapped range instead and upload
+         * it on unmap. The CS executes in order, so draws queued before the
+         * upload still read the old contents. The whole range is uploaded, so
+         * a NOOVERWRITE map of the whole buffer (written only in part, as
+         * after Lock(0, 0)) keeps the synchronized path. */
+        if (!device->adapter->d3d_info.persistent_map && resource->type == WINED3D_RTYPE_BUFFER
+                && !(flags & WINED3D_MAP_READ) && ((flags & WINED3D_MAP_DISCARD)
+                || box->left || box->right < resource->size))
+        {
+            get_map_pitch(format, box, map_desc, &size);
+            if (!(map_desc->data = malloc(size)))
+            {
+                WARN_(d3d_perf)("Failed to allocate a heap memory buffer.\n");
+                return false;
+            }
+            client->mapped_upload.addr.buffer_object = 0;
+            client->mapped_upload.addr.addr = map_desc->data;
+            client->mapped_upload.flags = UPLOAD_BO_UPLOAD_ON_UNMAP | UPLOAD_BO_FREE_ON_UNMAP
+                    | ((flags & WINED3D_MAP_DISCARD) ? UPLOAD_BO_DISCARD : UPLOAD_BO_NOOVERWRITE);
+            client->mapped_box = *box;
+            return true;
+        }
+
         if ((flags & WINED3D_MAP_NOOVERWRITE) && client->addr.buffer_object == CLIENT_BO_DISCARDED)
             flags = (flags & ~WINED3D_MAP_NOOVERWRITE) | WINED3D_MAP_DISCARD;
 

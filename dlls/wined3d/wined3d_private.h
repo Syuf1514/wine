@@ -2490,6 +2490,17 @@ bool wined3d_driver_info_init(struct wined3d_driver_info *driver_info,
 #define UPLOAD_BO_UPLOAD_ON_UNMAP   0x1
 #define UPLOAD_BO_RENAME_ON_UNMAP   0x2
 #define UPLOAD_BO_FREE_ON_UNMAP     0x4
+/* The upload comes from a write-only NOOVERWRITE or DISCARD map that was
+ * given heap memory because the adapter has no persistent maps: the data can
+ * be written unsynchronized; after a DISCARD the old contents are dead. */
+#define UPLOAD_BO_NOOVERWRITE       0x8
+#define UPLOAD_BO_DISCARD           0x10
+
+/* Private map flags for adapter copy_bo_address(): write client memory into a
+ * buffer range unsynchronized (UNSYNC_UPLOAD), after giving the buffer new
+ * storage (ORPHAN). */
+#define WINED3D_MAP_UNSYNC_UPLOAD   0x10000000
+#define WINED3D_MAP_ORPHAN          0x20000000
 
 struct upload_bo
 {
