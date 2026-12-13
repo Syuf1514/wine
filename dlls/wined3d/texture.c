@@ -1473,6 +1473,10 @@ HRESULT wined3d_texture_init(struct wined3d_texture *texture, const struct wined
         texture->flags |= WINED3D_TEXTURE_GET_DC_LENIENT;
         texture->resource.pin_sysmem = 1;
     }
+    /* An OWNDC texture keeps a DIB section over its system memory for its whole life (the gdi
+     * swapchain flips these DCs between its buffers): that memory must never move or be freed. */
+    if (desc->usage & WINED3DUSAGE_OWNDC)
+        texture->resource.pin_sysmem = 1;
     if (flags & (WINED3D_TEXTURE_CREATE_GET_DC | WINED3D_TEXTURE_CREATE_GET_DC_LENIENT))
         texture->flags |= WINED3D_TEXTURE_GET_DC;
     if (flags & WINED3D_TEXTURE_CREATE_DISCARD)
