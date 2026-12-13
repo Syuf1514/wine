@@ -1007,7 +1007,9 @@ BOOL WINAPI NtGdiUnrealizeObject( HGDIOBJ obj )
  */
 BOOL WINAPI NtGdiFlush(void)
 {
-    return TRUE;  /* FIXME */
+    /* what was drawn into window DCs goes to the screen now, as on Windows, not only when a thread is next idle */
+    flush_window_surfaces( FALSE );
+    return TRUE;
 }
 
 
