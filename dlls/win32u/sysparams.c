@@ -5955,6 +5955,8 @@ void sysparams_init(void)
         decorated_mode = IS_OPTION_TRUE( buffer[0] );
     if (!get_config_key( hkey, appkey, "EmulateModeset", buffer, sizeof(buffer) ))
         emulate_modeset = IS_OPTION_TRUE( buffer[0] );
+    if (!get_config_key( hkey, appkey, "ScaleNearest", buffer, sizeof(buffer) ))
+        scale_nearest = IS_OPTION_TRUE( buffer[0] );
 
 #undef IS_OPTION_TRUE
 

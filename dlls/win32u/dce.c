@@ -141,6 +141,10 @@ static void create_offscreen_window_surface( HWND hwnd, const RECT *surface_rect
     if (previous) window_surface_release( previous );
 }
 
+/* HKCU\Software\Wine\X11 Driver\ScaleNearest (also per app): scale window surfaces by plain pixel copies
+ * instead of HALFTONE, which costs a whole core per frame for a fullscreen game scaled up to a large monitor */
+BOOL scale_nearest = FALSE;
+
 struct scaled_surface
 {
     struct window_surface header;
@@ -187,7 +191,7 @@ static BOOL scaled_surface_flush( struct window_surface *window_surface, const R
     NtGdiSelectBitmap( hdc_dst, surface->target_surface->color_bitmap );
 
     /* FIXME: implement HALFTONE with alpha for layered surfaces */
-    if (!window_surface->alpha_mask) set_stretch_blt_mode( hdc_dst, STRETCH_HALFTONE );
+    if (!window_surface->alpha_mask) set_stretch_blt_mode( hdc_dst, scale_nearest ? STRETCH_DELETESCANS : STRETCH_HALFTONE );
 
     NtGdiStretchBlt( hdc_dst, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top,
                      hdc_src, src.left, src.top, src.right - src.left, src.bottom - src.top,
