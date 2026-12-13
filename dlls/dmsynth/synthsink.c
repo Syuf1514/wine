@@ -26,6 +26,9 @@
 WINE_DEFAULT_DEBUG_CHANNEL(dmsynth);
 
 #define BUFFER_SUBDIVISIONS 100
+/* how many subdivisions the sink keeps written ahead of the play position: DirectSound's write cursor can be a whole
+ * subdivision ahead of it, so with one there is no slack at all for a late wake-up */
+#define BUFFER_AHEAD 5
 
 struct synth_sink
 {
@@ -154,6 +157,15 @@ static HRESULT synth_sink_write_data(struct synth_sink *sink, IDirectSoundBuffer
     sink->written += size;
     TRACE("Written size %#lx, total %#lx\n", size, sink->written);
     return S_OK;
+}
+
+/* bytes written but not played yet */
+static DWORD synth_sink_get_lead(struct synth_sink *sink, IDirectSoundBuffer *buffer, DSBCAPS *caps)
+{
+    DWORD play_pos, current_pos = sink->written % caps->dwBufferBytes;
+
+    if (FAILED(IDirectSoundBuffer_GetCurrentPosition(buffer, &play_pos, NULL))) return caps->dwBufferBytes;
+    return (current_pos - play_pos + caps->dwBufferBytes) % caps->dwBufferBytes;
 }
 
 static HRESULT synth_sink_wait_play_end(struct synth_sink *sink, IDirectSoundBuffer *buffer,
@@ -299,6 +311,10 @@ static DWORD CALLBACK synth_sink_render_thread(void *args)
 
         if (hr == S_OK) /* if successfully written, render more data */
             hr = synth_sink_render_data(sink, synth, buffer, &format, samples, samples_size);
+
+        /* keep BUFFER_AHEAD subdivisions written: at the start, and after a late wake-up (one subdivision per
+         * notification would never catch up again) */
+        if (hr == S_OK && synth_sink_get_lead(sink, buffer, &caps) < BUFFER_AHEAD * samples_size) continue;
 
         if (S_OK != (wait_hr = synth_sink_wait_write(sink, buffer_event)))
         {
