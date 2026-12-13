@@ -968,7 +968,9 @@ int macdrv_isolated(void)
 
         if (force || lastTargetWindow)
         {
-            if (clientWantsCursorHidden && !cursorHidden)
+            /* Only while active: an inactive app can't hide the cursor (it would be the user's cursor in
+               another app), and a hide asked for before activation must happen on activation. */
+            if (clientWantsCursorHidden && !cursorHidden && [NSApp isActive])
             {
                 [NSCursor hide];
                 cursorHidden = TRUE;
@@ -2345,6 +2347,9 @@ int macdrv_isolated(void)
         NSDictionary* modesToRealize = [latentDisplayModes autorelease];
 
         keepingFullscreenInactive = FALSE;
+        /* A game that hid its cursor while we were inactive (at launch, before the user's first click, or
+           while the user was in another app) gets it hidden now. */
+        if (clientWantsCursorHidden) [self updateCursor:TRUE];
         if (hasClipWhileInactive)
         {
             hasClipWhileInactive = FALSE;
@@ -2402,6 +2407,14 @@ int macdrv_isolated(void)
         WineEventQueue* queue;
 
         [self invalidateGotFocusEvents];
+
+        /* The cursor belongs to the app the user went to: balance our hide, so updateCursor hides it again on
+           activation. */
+        if (cursorHidden)
+        {
+            [NSCursor unhide];
+            cursorHidden = FALSE;
+        }
 
         event = macdrv_create_event(APP_DEACTIVATED, nil);
 
