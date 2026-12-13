@@ -537,8 +537,9 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
         if (image && !color_matching)
         {
-            /* Tagged with the display's own colour space, Core Animation shows the pixels unconverted. */
-            CGColorSpaceRef colorspace = [[[window screen] colorSpace] CGColorSpace];
+            /* Tagged with the colour space the window is composited in (its screen's, unless set otherwise), Core
+               Animation shows the pixels unconverted. */
+            CGColorSpaceRef colorspace = [[window colorSpace] CGColorSpace];
             CGImageRef tagged = colorspace ? CGImageCreateCopyWithColorSpace(image, colorspace) : NULL;
             if (tagged)
             {
