@@ -2078,7 +2078,7 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
     struct window_surface *new_surface;
     struct window_rects monitor_rects;
     UINT raw_dpi, style, ex_style;
-    POINT offset = {0, 0};
+    struct surface_placement placement = {{0}};
     RECT dummy;
     HRGN shape;
 
@@ -2122,11 +2122,11 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
     if (needs_surface && !is_child)
     {
         /* the driver's window may be larger than the scaled one (fullscreen with an emulated display mode) */
-        map_window_rects_virt_to_raw_offset( *rects, get_thread_dpi(), &offset );
+        map_window_rects_virt_to_raw_offset( *rects, get_thread_dpi(), &placement );
     }
 
     if (needs_surface)
-        create_window_surface( hwnd, create_layered, surface_rect, raw_dpi, offset, &new_surface );
+        create_window_surface( hwnd, create_layered, surface_rect, raw_dpi, &placement, &new_surface );
     else if (new_surface && new_surface != &dummy_surface)
     {
         window_surface_release( new_surface );

@@ -45,8 +45,15 @@ extern ULONG_PTR set_icon_param( HICON handle, const struct free_icon_params *pa
 /* dce.c */
 extern BOOL scale_nearest;
 extern struct window_surface dummy_surface;
-extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *surface_rect, UINT monitor_dpi, POINT offset,
-                                   struct window_surface **window_surface );
+/* where and how big a window's picture is in the driver's surface, when it is not just the DPI ratio */
+struct surface_placement
+{
+    POINT offset;     /* where the picture starts, in monitor pixels */
+    UINT  scale_from; /* 0 = use the DPIs; else scale_from window pixels are exactly scale_to monitor pixels */
+    UINT  scale_to;   /* (the DPIs are whole numbers: an emulated mode's picture would miss its last pixels) */
+};
+extern void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *surface_rect, UINT monitor_dpi,
+                                   const struct surface_placement *placement, struct window_surface **window_surface );
 extern struct window_surface *get_driver_window_surface( struct window_surface *surface, UINT monitor_dpi );
 extern void erase_now( HWND hwnd, UINT rdw_flags );
 extern void flush_window_surfaces( BOOL idle );
@@ -178,7 +185,8 @@ extern struct window_rects map_dpi_window_rects( struct window_rects rects, UINT
 extern RECT map_rect_raw_to_virt( RECT rect, UINT dpi_to );
 extern RECT map_rect_virt_to_raw( RECT rect, UINT dpi_from );
 extern struct window_rects map_window_rects_virt_to_raw( struct window_rects rects, UINT dpi_from );
-extern struct window_rects map_window_rects_virt_to_raw_offset( struct window_rects rects, UINT dpi_from, POINT *offset );
+extern struct window_rects map_window_rects_virt_to_raw_offset( struct window_rects rects, UINT dpi_from,
+                                                               struct surface_placement *placement );
 extern POINT point_phys_to_win_dpi( HWND hwnd, POINT pt );
 extern POINT point_thread_to_win_dpi( HWND hwnd, POINT pt );
 extern RECT rect_thread_to_win_dpi( HWND hwnd, RECT rect );

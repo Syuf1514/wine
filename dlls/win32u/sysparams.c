@@ -3034,14 +3034,15 @@ struct window_rects map_window_rects_virt_to_raw( struct window_rects rects, UIN
     return map_window_rects_virt_to_raw_offset( rects, dpi_from, NULL );
 }
 
-/* also gives where the window's own (mapped) visible rect lies inside the widened one */
-struct window_rects map_window_rects_virt_to_raw_offset( struct window_rects rects, UINT dpi_from, POINT *offset )
+/* also gives where the window's own (mapped) visible rect lies inside the widened one, and its exact scale */
+struct window_rects map_window_rects_virt_to_raw_offset( struct window_rects rects, UINT dpi_from,
+                                                         struct surface_placement *placement )
 {
     RECT rect, monitor_rect, virt_visible_rect = rects.visible, raw_visible_rect;
     struct monitor *monitor;
     BOOL is_fullscreen;
 
-    if (offset) offset->x = offset->y = 0;
+    if (placement) memset( placement, 0, sizeof(*placement) );
     if (!lock_display_devices( FALSE )) return rects;
     if ((monitor = get_monitor_from_rect( rects.window, MONITOR_DEFAULTTONEAREST, dpi_from, MDT_DEFAULT )))
     {
@@ -3065,10 +3066,26 @@ struct window_rects map_window_rects_virt_to_raw_offset( struct window_rects rec
     }
     unlock_display_devices();
 
-    if (offset)
+    if (placement)
     {
-        offset->x = raw_visible_rect.left - rects.visible.left;
-        offset->y = raw_visible_rect.top - rects.visible.top;
+        UINT virt_width = virt_visible_rect.right - virt_visible_rect.left;
+        UINT virt_height = virt_visible_rect.bottom - virt_visible_rect.top;
+        UINT raw_width = raw_visible_rect.right - raw_visible_rect.left;
+        UINT raw_height = raw_visible_rect.bottom - raw_visible_rect.top;
+
+        placement->offset.x = raw_visible_rect.left - rects.visible.left;
+        placement->offset.y = raw_visible_rect.top - rects.visible.top;
+        /* the longer side gives the more exact ratio; both sides scale alike */
+        if (virt_width >= virt_height && virt_width && raw_width != virt_width)
+        {
+            placement->scale_from = virt_width;
+            placement->scale_to = raw_width;
+        }
+        else if (virt_height && raw_height != virt_height)
+        {
+            placement->scale_from = virt_height;
+            placement->scale_to = raw_height;
+        }
     }
     return rects;
 }

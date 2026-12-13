@@ -152,6 +152,8 @@ struct scaled_surface
     UINT dpi_from;
     UINT dpi_to;
     POINT offset;  /* where the scaled picture starts in the target surface */
+    UINT scale_from;  /* scale_from surface pixels are scale_to target pixels */
+    UINT scale_to;
 };
 
 static struct scaled_surface *get_scaled_surface( struct window_surface *window_surface )
@@ -162,7 +164,7 @@ static struct scaled_surface *get_scaled_surface( struct window_surface *window_
 static void scaled_surface_set_clip( struct window_surface *window_surface, const RECT *rects, UINT count )
 {
     struct scaled_surface *surface = get_scaled_surface( window_surface );
-    HRGN hrgn = map_dpi_region( window_surface->clip_region, surface->dpi_from, surface->dpi_to );
+    HRGN hrgn = map_dpi_region( window_surface->clip_region, surface->scale_from, surface->scale_to );
     if (hrgn) NtGdiOffsetRgn( hrgn, surface->offset.x, surface->offset.y );
     window_surface_set_clip( surface->target_surface, hrgn );
     if (hrgn) NtGdiDeleteObjectApp( hrgn );
@@ -181,7 +183,7 @@ static BOOL scaled_surface_flush( struct window_surface *window_surface, const R
     src.right = (src.right + 7) & ~7;
     src.bottom = (src.bottom + 7) & ~7;
 
-    dst = map_dpi_rect( src, surface->dpi_from, surface->dpi_to );
+    dst = map_dpi_rect( src, surface->scale_from, surface->scale_to );
     OffsetRect( &dst, surface->offset.x, surface->offset.y );
 
     hdc_dst = NtGdiCreateCompatibleDC( 0 );
@@ -206,7 +208,7 @@ static BOOL scaled_surface_flush( struct window_surface *window_surface, const R
 
     if (shape_changed)
     {
-        HRGN hrgn = map_dpi_region( window_surface->shape_region, surface->dpi_from, surface->dpi_to );
+        HRGN hrgn = map_dpi_region( window_surface->shape_region, surface->scale_from, surface->scale_to );
         if (hrgn) NtGdiOffsetRgn( hrgn, surface->offset.x, surface->offset.y );
         window_surface_set_shape( surface->target_surface, hrgn );
         if (hrgn) NtGdiDeleteObjectApp( hrgn );
@@ -233,16 +235,19 @@ static const struct window_surface_funcs scaled_surface_funcs =
 };
 
 static void scaled_surface_set_target( struct scaled_surface *surface, struct window_surface *target, UINT dpi_to,
-                                       POINT offset )
+                                       const struct surface_placement *placement )
 {
     if (surface->target_surface) window_surface_release( surface->target_surface );
     window_surface_add_ref( (surface->target_surface = target) );
     surface->dpi_to = dpi_to;
-    surface->offset = offset;
+    surface->offset = placement->offset;
+    surface->scale_from = placement->scale_from ? placement->scale_from : surface->dpi_from;
+    surface->scale_to = placement->scale_from ? placement->scale_to : dpi_to;
 }
 
 static struct window_surface *scaled_surface_create( HWND hwnd, const RECT *surface_rect, UINT dpi_from, UINT dpi_to,
-                                                     POINT offset, struct window_surface *target_surface )
+                                                     const struct surface_placement *placement,
+                                                     struct window_surface *target_surface )
 {
     char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
     BITMAPINFO *info = (BITMAPINFO *)buffer;
@@ -262,7 +267,7 @@ static struct window_surface *scaled_surface_create( HWND hwnd, const RECT *surf
     {
         surface = get_scaled_surface( window_surface );
         surface->dpi_from = dpi_from;
-        scaled_surface_set_target( surface, target_surface, dpi_to, offset );
+        scaled_surface_set_target( surface, target_surface, dpi_to, placement );
     }
 
     return window_surface;
@@ -280,17 +285,21 @@ static RECT get_surface_rect( RECT rect )
     return rect;
 }
 
-/* offset: where the window's picture starts in the driver's surface, in monitor pixels. Not zero when the driver's
- * window is larger than the scaled window, as a fullscreen window with an emulated display mode is: it covers the
- * whole monitor, and the picture goes in the middle (map_window_rects_virt_to_raw). */
+/* placement->offset: where the window's picture starts in the driver's surface, in monitor pixels. Not zero when the
+ * driver's window is larger than the scaled window, as a fullscreen window with an emulated display mode is: it covers
+ * the whole monitor, and the picture goes in the middle (map_window_rects_virt_to_raw). placement->scale_from and
+ * scale_to, if set, are the picture's exact scale, which the whole-number DPIs only approximate (800x600 on a
+ * 1440-pixel-high monitor is 2.4 times, 96 to 230 dpi only 2.396: the picture's last row and column stayed unpainted). */
 void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *surface_rect, UINT monitor_dpi,
-                            POINT offset, struct window_surface **window_surface )
+                            const struct surface_placement *placement, struct window_surface **window_surface )
 {
     struct window_surface *previous, *driver_surface;
     UINT dpi = get_dpi_for_window( hwnd );
+    POINT offset = placement->offset;
     RECT monitor_rect;
 
-    monitor_rect = map_dpi_rect( *surface_rect, dpi, monitor_dpi );
+    if (placement->scale_from) monitor_rect = map_dpi_rect( *surface_rect, placement->scale_from, placement->scale_to );
+    else monitor_rect = map_dpi_rect( *surface_rect, dpi, monitor_dpi );
     monitor_rect.right += offset.x;
     monitor_rect.bottom += offset.y;
     monitor_rect = get_surface_rect( monitor_rect );
@@ -312,7 +321,7 @@ void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *surface_
         return;
     }
 
-    if (!driver_surface || (dpi == monitor_dpi && !offset.x && !offset.y))
+    if (!driver_surface || (dpi == monitor_dpi && !offset.x && !offset.y && !placement->scale_from))
     {
         if (*window_surface) window_surface_release( *window_surface );
         *window_surface = driver_surface;
@@ -323,13 +332,13 @@ void create_window_surface( HWND hwnd, BOOL create_layered, const RECT *surface_
     if ((previous = *window_surface) && previous->funcs == &scaled_surface_funcs)
     {
         struct scaled_surface *surface = get_scaled_surface( previous );
-        scaled_surface_set_target( surface, driver_surface, monitor_dpi, offset );
+        scaled_surface_set_target( surface, driver_surface, monitor_dpi, placement );
         window_surface_release( driver_surface );
         return;
     }
     if (previous) window_surface_release( previous );
 
-    *window_surface = scaled_surface_create( hwnd, surface_rect, dpi, monitor_dpi, offset, driver_surface );
+    *window_surface = scaled_surface_create( hwnd, surface_rect, dpi, monitor_dpi, placement, driver_surface );
     window_surface_release( driver_surface );
 }
 
