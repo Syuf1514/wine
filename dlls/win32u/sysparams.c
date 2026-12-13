@@ -3031,10 +3031,17 @@ RECT map_rect_virt_to_raw( RECT rect, UINT dpi_from )
 /* map (absolute) window rects from MDT_DEFAULT to MDT_RAW_DPI coordinates */
 struct window_rects map_window_rects_virt_to_raw( struct window_rects rects, UINT dpi_from )
 {
-    RECT rect, monitor_rect, virt_visible_rect = rects.visible;
+    return map_window_rects_virt_to_raw_offset( rects, dpi_from, NULL );
+}
+
+/* also gives where the window's own (mapped) visible rect lies inside the widened one */
+struct window_rects map_window_rects_virt_to_raw_offset( struct window_rects rects, UINT dpi_from, POINT *offset )
+{
+    RECT rect, monitor_rect, virt_visible_rect = rects.visible, raw_visible_rect;
     struct monitor *monitor;
     BOOL is_fullscreen;
 
+    if (offset) offset->x = offset->y = 0;
     if (!lock_display_devices( FALSE )) return rects;
     if ((monitor = get_monitor_from_rect( rects.window, MONITOR_DEFAULTTONEAREST, dpi_from, MDT_DEFAULT )))
     {
@@ -3042,6 +3049,7 @@ struct window_rects map_window_rects_virt_to_raw( struct window_rects rects, UIN
         rects.window = map_monitor_rect( monitor, rects.window, dpi_from, MDT_DEFAULT, 0, MDT_RAW_DPI );
         rects.client = map_monitor_rect( monitor, rects.client, dpi_from, MDT_DEFAULT, 0, MDT_RAW_DPI );
     }
+    raw_visible_rect = rects.visible;
     /* if the visible rect is fullscreen, make it cover the full raw monitor, regardless of aspect ratio */
     LIST_FOR_EACH_ENTRY(monitor, &monitors, struct monitor, entry)
     {
@@ -3057,6 +3065,11 @@ struct window_rects map_window_rects_virt_to_raw( struct window_rects rects, UIN
     }
     unlock_display_devices();
 
+    if (offset)
+    {
+        offset->x = raw_visible_rect.left - rects.visible.left;
+        offset->y = raw_visible_rect.top - rects.visible.top;
+    }
     return rects;
 }
 
