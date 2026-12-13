@@ -1254,37 +1254,12 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
         return [self wouldBeVisible] || [self isMiniaturized];
     }
 
-    /* Cellar's virtual displays (tools/vdisplay in Cellar: CGVirtualDisplay with this vendor and product). */
-    static BOOL screen_is_cellar_virtual_display(NSScreen* screen)
-    {
-        static CGDirectDisplayID last_id;
-        static BOOL last_result;
-        CGDirectDisplayID display_id;
-
-        if (!screen) return NO;
-        display_id = [[[screen deviceDescription] objectForKey:@"NSScreenNumber"] unsignedIntValue];
-        if (!display_id) return NO;
-        if (display_id != last_id)
-        {
-            last_result = CGDisplayVendorNumber(display_id) == 0x3a93 && CGDisplayModelNumber(display_id) == 0x1a93;
-            last_id = display_id;
-        }
-        return last_result;
-    }
-
     - (NSInteger) minimumLevelForActive:(BOOL)active
     {
         NSInteger level;
 
         /* A kept fullscreen window stays in front on its display. */
         if (!active && [[WineApplicationController sharedController] keepsFullscreenWindow:self])
-            active = YES;
-
-        /* Isolated: the app never becomes active, so a fullscreen window would stay at the normal
-           level, under the menu bar macOS shows on every display, and captures of the run would show
-           it.  On a Cellar virtual display, which no one sees, it gets the level it has when active.
-           Nowhere else: on a real screen an isolated run must not cover anything. */
-        if (!active && fullscreen && macdrv_isolated() && screen_is_cellar_virtual_display([self screen]))
             active = YES;
 
         if (self.floating && (active || topmost_float_inactive == TOPMOST_FLOAT_INACTIVE_ALL ||
