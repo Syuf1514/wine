@@ -117,6 +117,7 @@ extern int topmost_float_inactive;
 extern bool capture_displays_for_fullscreen;
 extern int macdrv_isolated(void);
 extern bool keep_fullscreen_on_deactivate;
+extern bool color_matching;
 extern int hide_until_fullscreen;
 extern void macdrv_begin_hiding_until_fullscreen(void);
 extern bool left_option_is_alt;

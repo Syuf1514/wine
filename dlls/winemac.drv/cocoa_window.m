@@ -535,6 +535,18 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
         image = CGImageCreateWithImageInRect(maskedImage, imageRect);
         CGImageRelease(maskedImage);
 
+        if (image && !color_matching)
+        {
+            /* Tagged with the display's own colour space, Core Animation shows the pixels unconverted. */
+            CGColorSpaceRef colorspace = [[[window screen] colorSpace] CGColorSpace];
+            CGImageRef tagged = colorspace ? CGImageCreateCopyWithColorSpace(image, colorspace) : NULL;
+            if (tagged)
+            {
+                CFRelease(image);
+                image = tagged;
+            }
+        }
+
         if (image)
         {
             layer.position = surfaceRect.origin;

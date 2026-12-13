@@ -45,6 +45,7 @@ C_ASSERT(NUM_EVENT_TYPES <= sizeof(macdrv_event_mask) * 8);
 int topmost_float_inactive = TOPMOST_FLOAT_INACTIVE_NONFULLSCREEN;
 bool capture_displays_for_fullscreen = false;
 bool keep_fullscreen_on_deactivate = false;
+bool color_matching = true;
 int hide_until_fullscreen = 0;
 BOOL allow_vsync = TRUE;
 BOOL allow_set_gamma = TRUE;
@@ -328,6 +329,11 @@ static void setup_options(void)
 
     if (!get_config_key(hkey, appkey, "KeepFullscreenOnDeactivate", buffer, sizeof(buffer)))
         keep_fullscreen_on_deactivate = IS_OPTION_TRUE(buffer[0]);
+
+    /* ColorMatching=n: windows' pixels go to the display as they are, as on Windows, instead of from sRGB to the
+       display's colour profile (a conversion of every frame in this process, by the CPU). */
+    if (!get_config_key(hkey, appkey, "ColorMatching", buffer, sizeof(buffer)))
+        color_matching = IS_OPTION_TRUE(buffer[0]);
 
     /* HideUntilFullscreen: "y" (20 s) or a number of seconds. */
     if (!get_config_key(hkey, appkey, "HideUntilFullscreen", buffer, sizeof(buffer)))
