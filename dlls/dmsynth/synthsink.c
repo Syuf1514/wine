@@ -111,9 +111,15 @@ static HRESULT synth_sink_write_data(struct synth_sink *sink, IDirectSoundBuffer
 
         if (current_pos - play_pos < write_pos - play_pos)
         {
+            DWORD skip = (write_pos - current_pos + caps->dwBufferBytes) % caps->dwBufferBytes;
+
             ERR("Underrun detected, sink %p, play pos %#lx, write pos %#lx, current pos %#lx!\n",
                     buffer, play_pos, write_pos, current_pos);
-            current_pos = write_pos;
+            /* the lost time is skipped for good: the next writes (and the synth's sample clock) go on from
+               the write cursor, not again from behind it */
+            skip = (skip + format->nBlockAlign - 1) / format->nBlockAlign * format->nBlockAlign;
+            sink->written += skip;
+            current_pos = sink->written % caps->dwBufferBytes;
         }
 
         write_end = (current_pos + size) % caps->dwBufferBytes;
