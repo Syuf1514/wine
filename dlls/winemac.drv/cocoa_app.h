@@ -94,6 +94,8 @@ enum {
     BOOL focusBackPending;          /* a kept fullscreen window is up: hand activation back */
     BOOL focusBackAttempting;       /* a chain of hand-back attempts is scheduled */
     BOOL focusBackDone;             /* handed back, cancelled by a click, or given up: never again */
+
+    NSString* isolatedDisplays;     /* CELLAR_ISOLATED: the run's own and the main display, as last sent */
     BOOL hasClipWhileInactive;      /* a clip asked for while keepingFullscreenInactive */
     CGRect clipWhileInactive;
 

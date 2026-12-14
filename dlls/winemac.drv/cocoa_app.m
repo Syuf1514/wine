@@ -135,6 +135,35 @@ int macdrv_isolated(void)
     return isolated;
 }
 
+/***********************************************************************
+ *              isolated_displays_state
+ *
+ * An isolated run's view of the displays that matter to it: the one Windows
+ * sees as its primary monitor (primary_display_id, from PrimaryDisplay: the
+ * run's virtual display) and the main one (Wine's origin), with their bounds
+ * and modes.  Other displays (other runs' virtual displays) are left out on
+ * purpose.  Call it after macdrv_update_primary_display().
+ */
+static NSString *isolated_displays_state(void)
+{
+    CGDirectDisplayID ids[2] = { CGMainDisplayID(), primary_display_id };
+    NSMutableString *state = [NSMutableString string];
+    int i;
+
+    for (i = 0; i < 2; i++)
+    {
+        CGRect bounds = CGDisplayBounds(ids[i]);
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(ids[i]);
+
+        [state appendFormat:@"%u %d %g,%g %gx%g %zux%zu %g; ", ids[i], CGDisplayIsOnline(ids[i]),
+               bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height,
+               mode ? CGDisplayModeGetPixelWidth(mode) : 0, mode ? CGDisplayModeGetPixelHeight(mode) : 0,
+               mode ? CGDisplayModeGetRefreshRate(mode) : 0.0];
+        if (mode) CGDisplayModeRelease(mode);
+    }
+    return state;
+}
+
 
 @implementation WineApplicationController
 
@@ -217,12 +246,20 @@ int macdrv_isolated(void)
 
             if ([NSApp isActive])
                 [self applicationDidBecomeActive:nil];
+
+            if (macdrv_isolated())   /* Cellar S1: the displays it starts with (applicationDidChangeScreenParameters) */
+            {
+                macdrv_update_primary_display();
+                isolatedDisplays = [isolated_displays_state() copy];
+                fprintf(stderr, "macdrv: isolated: watching displays %s\n", [isolatedDisplays UTF8String]);
+            }
         }
         return self;
     }
 
     - (void) dealloc
     {
+        [isolatedDisplays release];
         [windowsBeingDragged release];
         [cursor release];
         [screenFrameCGRects release];
@@ -2481,6 +2518,27 @@ int macdrv_isolated(void)
     {
         primaryScreenHeightValid = FALSE;
         macdrv_update_primary_display();
+
+        /* Cellar S1: an isolated run ignores display changes that leave its own display (primary_display_id) and
+           the main one as they were.  Other runs' virtual displays coming and going would otherwise rebuild this
+           prefix's display list every time (explorer rewrites it while the game's threads read it), which held up
+           a running test's input for minutes on 2026-12-14.  What is lost: Wine's monitor list and virtual-screen
+           rect in this prefix can go stale for displays other than its own and the main one, until the next change
+           that passes.  Its windows are never on those displays.  If PrimaryDisplay comes to resolve to another
+           display, the state changes and the event goes through. */
+        if (macdrv_isolated())
+        {
+            NSString* state = isolated_displays_state();
+            BOOL same = isolatedDisplays && [state isEqualToString:isolatedDisplays];
+
+            [isolatedDisplays release];
+            isolatedDisplays = [state copy];
+            fprintf(stderr, "macdrv: isolated: %.3f %s: %s\n", [[NSProcessInfo processInfo] systemUptime],
+                    same ? "a display change that is not ours ignored" : "a display change of ours passed",
+                    [state UTF8String]);
+            if (same) return;
+        }
+
         [self sendDisplaysChanged:FALSE];
         [self adjustWindowLevels];
 
