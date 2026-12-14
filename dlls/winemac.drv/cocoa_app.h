@@ -90,6 +90,10 @@ enum {
 
     BOOL beenActive;
     BOOL keepingFullscreenInactive;
+    NSRunningApplication* focusBackTarget;  /* CELLAR_GIVE_FOCUS_BACK: the app in front when we took focus */
+    BOOL focusBackPending;          /* a kept fullscreen window is up: hand activation back */
+    BOOL focusBackAttempting;       /* a chain of hand-back attempts is scheduled */
+    BOOL focusBackDone;             /* handed back, cancelled by a click, or given up: never again */
     BOOL hasClipWhileInactive;      /* a clip asked for while keepingFullscreenInactive */
     CGRect clipWhileInactive;
 

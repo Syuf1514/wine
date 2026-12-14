@@ -1241,10 +1241,88 @@ int macdrv_isolated(void)
         [self endHidingUntilFullscreen];
     }
 
+    /* CELLAR_GIVE_FOCUS_BACK (Cellar's agent-started live runs; Cellar S1): once a fullscreen window is kept
+       on its display (KeepFullscreenOnDeactivate), activation goes back to the app the user was in when the
+       game took focus, once. The game plays on inactive in front on its display, as when the user switches
+       away, and never activates itself again (keepingFullscreenInactive); a click on it still does. The value
+       is a switch ("0" or unset: off); a pid in it is the fallback target. */
+    static int give_focus_back_pid(void)
+    {
+        static int pid = -1;
+
+        if (pid < 0)
+        {
+            const char *value = getenv("CELLAR_GIVE_FOCUS_BACK");
+            pid = (value && *value && strcmp(value, "0")) ? atoi(value) : 0;
+            if (!pid && value && *value && strcmp(value, "0")) pid = 1;   /* on, no fallback pid */
+        }
+        return pid;
+    }
+
+    - (void) keepFocusBackTarget
+    {
+        NSRunningApplication* front;
+
+        if (!give_focus_back_pid() || focusBackTarget || focusBackDone || macdrv_isolated()) return;
+        /* The app the user is in now, not when the run began: games load for seconds, the user moves on. */
+        front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        if (front && ![front isEqual:[NSRunningApplication currentApplication]])
+            focusBackTarget = [front retain];
+    }
+
+    - (void) scheduleFocusBack
+    {
+        if (!focusBackPending || focusBackDone || focusBackAttempting) return;
+        focusBackAttempting = TRUE;
+        /* Not at once: the display mode change and the Direct3D device setup finish while still active. */
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 4), dispatch_get_main_queue(), ^{
+            [self giveFocusBack:0];
+        });
+    }
+
+    - (void) giveFocusBack:(int)attempt
+    {
+        NSRunningApplication* target = focusBackTarget;
+
+        if (!focusBackPending || focusBackDone || ![NSApp isActive])
+        {
+            focusBackAttempting = FALSE;   /* done, or not active (again on activation, if still pending) */
+            return;
+        }
+        if (!target)
+            target = [NSRunningApplication runningApplicationWithProcessIdentifier:give_focus_back_pid()];
+        if (!target || target.terminated || attempt > 4)
+        {
+            fprintf(stderr, "macdrv: could not give focus back (%s)\n", !target || target.terminated ?
+                    "the app is gone" : "it stayed with the game");
+            focusBackPending = focusBackAttempting = FALSE;
+            focusBackDone = TRUE;
+            return;
+        }
+        if ([NSApp respondsToSelector:@selector(yieldActivationToApplication:)])
+        {
+            [NSApp yieldActivationToApplication:target];
+            [target activateFromApplication:[NSRunningApplication currentApplication] options:0];
+        }
+        else
+            [target activateWithOptions:0];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{
+            [self giveFocusBack:attempt + 1];
+        });
+    }
+
     - (void) windowMayHaveBecomeFullscreen:(WineWindow*)window
     {
         if (hidingUntilFullscreen && window.fullscreen && [window isVisible])
             [self endHidingUntilFullscreen];
+        if (give_focus_back_pid() && !focusBackPending && !focusBackDone && !macdrv_isolated() &&
+            [self keepsFullscreenWindow:window])
+        {
+            focusBackPending = TRUE;
+            fprintf(stderr, "macdrv: giving focus back to %s\n", focusBackTarget ?
+                    [focusBackTarget.localizedName UTF8String] : "the app named by CELLAR_GIVE_FOCUS_BACK");
+            if ([NSApp isActive]) [self scheduleFocusBack];   /* else on activation */
+        }
     }
 
     - (BOOL) hasKeptFullscreenWindow
@@ -1666,6 +1744,15 @@ int macdrv_isolated(void)
             ![theEvent wine_commandKeyDown])
         {
             NSWindowButton windowButton;
+
+            /* CELLAR_GIVE_FOCUS_BACK: the user clicked the game, they want to play; keys typed meanwhile don't
+               count, they were meant for the other app. */
+            if (give_focus_back_pid() && !focusBackDone && [NSApp isActive])
+            {
+                if (focusBackPending) fprintf(stderr, "macdrv: clicked: the game keeps the focus\n");
+                focusBackPending = FALSE;
+                focusBackDone = TRUE;
+            }
 
             windowBroughtForward = window;
 
@@ -2184,6 +2271,7 @@ int macdrv_isolated(void)
         if ([NSApp isActive]) return;  /* Nothing to do. */
         if (macdrv_isolated()) return;  /* Never take focus from the user. */
         if (keepingFullscreenInactive) return;  /* The user went elsewhere; let the game play on. */
+        [self keepFocusBackTarget];  /* CELLAR_GIVE_FOCUS_BACK: who to give it back to */
 
         if (!ignore ||
             ![NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
@@ -2347,6 +2435,7 @@ int macdrv_isolated(void)
         NSDictionary* modesToRealize = [latentDisplayModes autorelease];
 
         keepingFullscreenInactive = FALSE;
+        [self scheduleFocusBack];   /* a kept window came up before we were active */
         /* A game that hid its cursor while we were inactive (at launch, before the user's first click, or
            while the user was in another app) gets it hidden now. */
         if (clientWantsCursorHidden) [self updateCursor:TRUE];
@@ -2486,6 +2575,7 @@ int macdrv_isolated(void)
 
     - (void)applicationWillBecomeActive:(NSNotification *)notification
     {
+        [self keepFocusBackTarget];  /* activated from outside (open, a click): still the user's app in front */
         macdrv_event* event = macdrv_create_event(APP_ACTIVATED, nil);
         event->deliver = 1;
 
@@ -2499,6 +2589,11 @@ int macdrv_isolated(void)
 
     - (void)applicationWillResignActive:(NSNotification *)notification
     {
+        if (focusBackPending)   /* handed back, or the user went elsewhere: either way, done */
+        {
+            focusBackPending = FALSE;
+            focusBackDone = TRUE;
+        }
         keepingFullscreenInactive = [self hasKeptFullscreenWindow];
         [self adjustWindowLevels:NO];
     }
