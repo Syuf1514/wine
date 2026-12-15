@@ -3181,8 +3181,10 @@ static bool wined3d_cs_map_upload_bo(struct wined3d_device_context *context, str
          * it on unmap. The CS executes in order, so draws queued before the
          * upload still read the old contents. The whole range is uploaded, so
          * a NOOVERWRITE map of the whole buffer (written only in part, as
-         * after Lock(0, 0)) keeps the synchronized path. */
-        if (!device->adapter->d3d_info.persistent_map && resource->type == WINED3D_RTYPE_BUFFER
+         * after Lock(0, 0)) keeps the synchronized path. Opt-in: the
+         * UnsyncBufferUploads setting (registry or WINE_D3D_CONFIG). */
+        if (wined3d_settings.unsync_buffer_uploads
+                && !device->adapter->d3d_info.persistent_map && resource->type == WINED3D_RTYPE_BUFFER
                 && !(flags & WINED3D_MAP_READ) && ((flags & WINED3D_MAP_DISCARD)
                 || box->left || box->right < resource->size))
         {

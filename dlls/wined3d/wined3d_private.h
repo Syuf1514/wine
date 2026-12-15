@@ -490,6 +490,7 @@ struct wined3d_settings
     enum wined3d_shader_backend shader_backend;
     bool check_float_constants;
     bool cb_access_map_w;
+    unsigned int unsync_buffer_uploads;
     bool ffp_hlsl;
 };
 

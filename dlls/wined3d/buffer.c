@@ -876,7 +876,8 @@ void wined3d_buffer_update_sub_resource(struct wined3d_buffer *buffer, struct wi
         if (upload_bo->addr.buffer_object->map_ptr)
             wined3d_context_unmap_bo_address(context, (const struct wined3d_bo_address *)&upload_bo->addr, 1, &range);
     }
-    else if ((flags & (UPLOAD_BO_NOOVERWRITE | UPLOAD_BO_DISCARD)) && !upload_bo->addr.buffer_object
+    else if (wined3d_settings.unsync_buffer_uploads
+            && (flags & (UPLOAD_BO_NOOVERWRITE | UPLOAD_BO_DISCARD)) && !upload_bo->addr.buffer_object
             && buffer->buffer_object && buffer->buffer_object->refcount == 1)
     {
         /* A write-only NOOVERWRITE or DISCARD map that went through heap
