@@ -491,6 +491,7 @@ struct wined3d_settings
     bool check_float_constants;
     bool cb_access_map_w;
     unsigned int unsync_buffer_uploads;
+    unsigned int gl_state_cache;
     bool ffp_hlsl;
 };
 

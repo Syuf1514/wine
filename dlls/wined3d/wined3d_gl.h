@@ -616,6 +616,24 @@ struct fbo_entry
     } key;
 };
 
+/* GLStateCache (registry or WINE_D3D_CONFIG; off by default): skip GL calls that would set
+ * what the context already has. Each one is a 32 -> 64-bit thunk under WoW64, about 0.5 us
+ * on Apple Silicon (Rosetta 2). The wrappers replace entries of the adapter's gl_ops, so
+ * every wined3d caller, blitters and shader backends included, keeps the cache right; the
+ * state is per GL context, and a wined3d context owns one GL context for its lifetime. */
+#define WINED3D_GL_STATE_CACHE_CAPS     0x1u /* glEnable() / glDisable() */
+
+struct wined3d_gl_state_cache
+{
+    /* A cached call made while the current GL context is not the one of the wined3d context in
+     * TLS (context cleanup, restore paths) changes a context whose cache can't be found: it goes
+     * through, and every context's cache is dropped (generation vs. a global count). */
+    unsigned int generation;
+    uint32_t cap_known, cap_enabled; /* by wined3d_gl_state_cache_cap_index() */
+};
+
+void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info);
+
 struct wined3d_context_gl
 {
     struct wined3d_context c;
@@ -640,6 +658,7 @@ struct wined3d_context_gl
      * a 32 -> 64-bit thunk, and most draws use divisor 0 throughout. */
     uint32_t attrib_divisor_known;
     GLuint attrib_divisor[MAX_ATTRIBS];
+    struct wined3d_gl_state_cache state_cache;
 
     GLenum tracking_parm; /* Which source is tracking current colour. */
     GLenum untracked_materials[2];

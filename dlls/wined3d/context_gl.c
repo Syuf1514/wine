@@ -1518,6 +1518,137 @@ struct wined3d_context_gl *wined3d_context_gl_get_current(void)
     return TlsGetValue(wined3d_context_tls_idx);
 }
 
+static LONG wined3d_gl_state_generation;
+
+static struct wined3d_gl_state_cache *wined3d_gl_state_cache_current(void)
+{
+    struct wined3d_context_gl *context_gl = wined3d_context_gl_get_current();
+    struct wined3d_gl_state_cache *cache;
+    unsigned int generation;
+
+    /* wglGetCurrentContext() reads the TEB: no unix call. */
+    if (!context_gl || context_gl->gl_ctx != wglGetCurrentContext())
+    {
+        if (wglGetCurrentContext())
+            InterlockedIncrement(&wined3d_gl_state_generation);
+        return NULL;
+    }
+    cache = &context_gl->state_cache;
+    if (cache->generation != (generation = ReadNoFence(&wined3d_gl_state_generation)))
+    {
+        memset(cache, 0, sizeof(*cache));
+        cache->generation = generation;
+    }
+    return cache;
+}
+
+/* Only capabilities that are neither per texture unit nor indexed (glEnablei() invalidates
+ * the one it names); anything else goes straight through. A cap the GL rejects (e.g.
+ * GL_PRIMITIVE_RESTART_FIXED_INDEX or GL_DEPTH_BOUNDS_TEST_EXT on a 4.1 core context) is
+ * still recorded as set: a repeat is skipped, which leaves the same state and only loses
+ * the GL error. */
+static int wined3d_gl_state_cache_cap_index(GLenum cap)
+{
+    switch (cap)
+    {
+        case GL_BLEND:                          return 0;
+        case GL_CULL_FACE:                      return 1;
+        case GL_DEPTH_TEST:                     return 2;
+        case GL_STENCIL_TEST:                   return 3;
+        case GL_SCISSOR_TEST:                   return 4;
+        case GL_POLYGON_OFFSET_FILL:            return 5;
+        case GL_POLYGON_OFFSET_LINE:            return 6;
+        case GL_POLYGON_OFFSET_POINT:           return 7;
+        case GL_DEPTH_CLAMP:                    return 8;
+        case GL_FRAMEBUFFER_SRGB:               return 9;
+        case GL_MULTISAMPLE:                    return 10;
+        case GL_SAMPLE_ALPHA_TO_COVERAGE:       return 11;
+        case GL_PROGRAM_POINT_SIZE:             return 12;
+        case GL_RASTERIZER_DISCARD:             return 13;
+        case GL_PRIMITIVE_RESTART:              return 14;
+        case GL_PRIMITIVE_RESTART_FIXED_INDEX:  return 15;
+        case GL_LINE_SMOOTH:                    return 16;
+        case GL_DITHER:                         return 17;
+        case GL_TEXTURE_CUBE_MAP_SEAMLESS:      return 18;
+        case GL_COLOR_LOGIC_OP:                 return 19;
+        case GL_DEPTH_BOUNDS_TEST_EXT:          return 20;
+    }
+    if (cap >= GL_CLIP_DISTANCE0 && cap < GL_CLIP_DISTANCE0 + 8)
+        return 21 + cap - GL_CLIP_DISTANCE0;
+    return -1;
+}
+
+static void (WINE_GLAPI *real_glEnable)(GLenum cap);
+static void (WINE_GLAPI *real_glDisable)(GLenum cap);
+static void (WINE_GLAPI *real_glEnablei)(GLenum cap, GLuint index);
+static void (WINE_GLAPI *real_glDisablei)(GLenum cap, GLuint index);
+
+static void WINE_GLAPI cache_glEnable(GLenum cap)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+    int i = wined3d_gl_state_cache_cap_index(cap);
+
+    if (cache && i >= 0)
+    {
+        if (cache->cap_known & cache->cap_enabled & (1u << i))
+            return;
+        cache->cap_known |= 1u << i;
+        cache->cap_enabled |= 1u << i;
+    }
+    real_glEnable(cap);
+}
+
+static void WINE_GLAPI cache_glDisable(GLenum cap)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+    int i = wined3d_gl_state_cache_cap_index(cap);
+
+    if (cache && i >= 0)
+    {
+        if (cache->cap_known & ~cache->cap_enabled & (1u << i))
+            return;
+        cache->cap_known |= 1u << i;
+        cache->cap_enabled &= ~(1u << i);
+    }
+    real_glDisable(cap);
+}
+
+static void WINE_GLAPI cache_glEnablei(GLenum cap, GLuint index)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+    int i = wined3d_gl_state_cache_cap_index(cap);
+
+    if (cache && i >= 0)
+        cache->cap_known &= ~(1u << i);
+    real_glEnablei(cap, index);
+}
+
+static void WINE_GLAPI cache_glDisablei(GLenum cap, GLuint index)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+    int i = wined3d_gl_state_cache_cap_index(cap);
+
+    if (cache && i >= 0)
+        cache->cap_known &= ~(1u << i);
+    real_glDisablei(cap, index);
+}
+
+void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info)
+{
+    unsigned int mask = wined3d_settings.gl_state_cache;
+
+#define HOOK(table, f) do { if (gl_info->gl_ops.table.p_##f) { real_##f = gl_info->gl_ops.table.p_##f; \
+        gl_info->gl_ops.table.p_##f = cache_##f; } } while (0)
+    if (mask & WINED3D_GL_STATE_CACHE_CAPS)
+    {
+        HOOK(gl, glEnable);
+        HOOK(gl, glDisable);
+        HOOK(ext, glEnablei);
+        HOOK(ext, glDisablei);
+    }
+#undef HOOK
+}
+
 BOOL wined3d_context_gl_set_current(struct wined3d_context_gl *context_gl)
 {
     struct wined3d_context_gl *old = wined3d_context_gl_get_current();
@@ -1972,6 +2103,8 @@ static BOOL wined3d_context_gl_create_wgl_ctx(struct wined3d_context_gl *context
     context_gl->needs_set = 1;
     context_gl->valid = 1;
     context_gl->gl_ctx = ctx;
+    /* A new GL context has the GL defaults, which the state cache does not assume. */
+    memset(&context_gl->state_cache, 0, sizeof(context_gl->state_cache));
 
     return TRUE;
 }

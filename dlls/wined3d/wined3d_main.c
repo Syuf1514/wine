@@ -430,6 +430,8 @@ static BOOL wined3d_dll_init(HINSTANCE hInstDLL)
             ERR_(winediag)("Setting strict shader math to %#x.\n", wined3d_settings.strict_shader_math);
         if (!get_config_key_dword(hkey, appkey, env, "UnsyncBufferUploads", &wined3d_settings.unsync_buffer_uploads))
             ERR_(winediag)("Setting unsynchronized buffer uploads to %#x.\n", wined3d_settings.unsync_buffer_uploads);
+        if (!get_config_key_dword(hkey, appkey, env, "GLStateCache", &wined3d_settings.gl_state_cache))
+            ERR_(winediag)("Setting the GL state cache to %#x.\n", wined3d_settings.gl_state_cache);
         if (!get_config_key_dword(hkey, appkey, env, "MaxShaderModelVS", &wined3d_settings.max_sm_vs))
             TRACE("Limiting VS shader model to %u.\n", wined3d_settings.max_sm_vs);
         if (!get_config_key_dword(hkey, appkey, env, "MaxShaderModelHS", &wined3d_settings.max_sm_hs))

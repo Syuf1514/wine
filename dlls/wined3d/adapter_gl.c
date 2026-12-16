@@ -5158,6 +5158,7 @@ static BOOL wined3d_adapter_gl_init(struct wined3d_adapter_gl *adapter_gl,
     wined3d_caps_gl_ctx_destroy(&caps_gl_ctx);
 
     wined3d_adapter_init_ffp_attrib_ops(adapter_gl);
+    wined3d_gl_state_cache_install(gl_info);
 
     return TRUE;
 }
