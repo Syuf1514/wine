@@ -4850,8 +4850,13 @@ static void wined3d_context_gl_unload_numbered_array(struct wined3d_context_gl *
 
     GL_EXTCALL(glDisableVertexAttribArray(i));
     checkGLcall("glDisableVertexAttribArray");
-    if (gl_info->supported[ARB_INSTANCED_ARRAYS])
+    if (gl_info->supported[ARB_INSTANCED_ARRAYS]
+            && (!(context_gl->attrib_divisor_known & (1u << i)) || context_gl->attrib_divisor[i]))
+    {
         GL_EXTCALL(glVertexAttribDivisor(i, 0));
+        context_gl->attrib_divisor[i] = 0;
+        context_gl->attrib_divisor_known |= 1u << i;
+    }
 
     context_gl->c.numbered_array_mask &= ~(1u << i);
 }
@@ -4913,7 +4918,12 @@ static void wined3d_context_gl_load_numbered_arrays(struct wined3d_context_gl *c
 
             if (element->instanced)
                 divisor = element->divisor ? element->divisor : UINT_MAX;
-            GL_EXTCALL(glVertexAttribDivisor(i, divisor));
+            if (!(context_gl->attrib_divisor_known & (1u << i)) || context_gl->attrib_divisor[i] != divisor)
+            {
+                GL_EXTCALL(glVertexAttribDivisor(i, divisor));
+                context_gl->attrib_divisor[i] = divisor;
+                context_gl->attrib_divisor_known |= 1u << i;
+            }
         }
         else if (element->divisor)
         {

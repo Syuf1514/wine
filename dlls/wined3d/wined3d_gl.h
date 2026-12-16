@@ -634,6 +634,12 @@ struct wined3d_context_gl
     uint32_t padding : 25;
 
     uint32_t default_attrib_value_set;
+    /* The divisor each numbered vertex attribute was last given in this context's VAO
+     * (attrib_divisor_known bits clear = unknown), so that the stream-source update can skip
+     * a glVertexAttribDivisor() that would not change anything; under WoW64 each GL call is
+     * a 32 -> 64-bit thunk, and most draws use divisor 0 throughout. */
+    uint32_t attrib_divisor_known;
+    GLuint attrib_divisor[MAX_ATTRIBS];
 
     GLenum tracking_parm; /* Which source is tracking current colour. */
     GLenum untracked_materials[2];
