@@ -1762,6 +1762,52 @@ bool wined3d_context_gl_texture_is_bound(const struct wined3d_context_gl *contex
             && context_gl->texture_type[unit] == target;
 }
 
+static void (WINE_GLAPI *real_glDepthMask)(GLboolean flag);
+static void (WINE_GLAPI *real_glDepthFunc)(GLenum func);
+static void (WINE_GLAPI *real_glCullFace)(GLenum mode);
+
+static void WINE_GLAPI cache_glDepthMask(GLboolean flag)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+
+    if (cache)
+    {
+        if (cache->depth_mask_known && cache->depth_mask == flag)
+            return;
+        cache->depth_mask_known = true;
+        cache->depth_mask = flag;
+    }
+    real_glDepthMask(flag);
+}
+
+static void WINE_GLAPI cache_glDepthFunc(GLenum func)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+
+    if (cache)
+    {
+        if (cache->depth_func_known && cache->depth_func == func)
+            return;
+        cache->depth_func_known = true;
+        cache->depth_func = func;
+    }
+    real_glDepthFunc(func);
+}
+
+static void WINE_GLAPI cache_glCullFace(GLenum mode)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+
+    if (cache)
+    {
+        if (cache->cull_face_known && cache->cull_face == mode)
+            return;
+        cache->cull_face_known = true;
+        cache->cull_face = mode;
+    }
+    real_glCullFace(mode);
+}
+
 void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info)
 {
     unsigned int mask = wined3d_settings.gl_state_cache;
@@ -1785,6 +1831,12 @@ void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info)
         HOOK(ext, glActiveTexture);
         HOOK(gl, glBindTexture);
         HOOK(gl, glDeleteTextures);
+    }
+    if (mask & WINED3D_GL_STATE_CACHE_DEPTH)
+    {
+        HOOK(gl, glDepthMask);
+        HOOK(gl, glDepthFunc);
+        HOOK(gl, glCullFace);
     }
 #undef HOOK
 }

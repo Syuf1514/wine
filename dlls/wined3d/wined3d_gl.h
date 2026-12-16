@@ -624,6 +624,7 @@ struct fbo_entry
 #define WINED3D_GL_STATE_CACHE_CAPS     0x1u /* glEnable() / glDisable() */
 #define WINED3D_GL_STATE_CACHE_SAMPLERS 0x2u /* glBindSampler() */
 #define WINED3D_GL_STATE_CACHE_TEXTURES 0x4u /* glActiveTexture(), glBindTexture() */
+#define WINED3D_GL_STATE_CACHE_DEPTH    0x8u /* glDepthMask(), glDepthFunc(), glCullFace() */
 #define WINED3D_GL_STATE_CACHE_TARGETS  11
 #define WINED3D_GL_STATE_CACHE_UNITS    32
 
@@ -646,6 +647,9 @@ struct wined3d_gl_state_cache
     GLuint active_unit;
     uint16_t texture_known[WINED3D_GL_STATE_CACHE_UNITS]; /* by target index */
     GLuint texture[WINED3D_GL_STATE_CACHE_UNITS][WINED3D_GL_STATE_CACHE_TARGETS];
+    bool depth_mask_known, depth_func_known, cull_face_known;
+    GLboolean depth_mask;
+    GLenum depth_func, cull_face;
 };
 
 void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info);
