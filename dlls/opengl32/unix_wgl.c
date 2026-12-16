@@ -2145,6 +2145,12 @@ NTSTATUS process_detach( void *args )
     return STATUS_SUCCESS;
 }
 
+/* Only 32-bit programs queue calls (the WoW64 crossing is what batching saves). */
+NTSTATUS gl_batch( void *args )
+{
+    return STATUS_NOT_IMPLEMENTED;
+}
+
 NTSTATUS get_pixel_formats( void *args )
 {
     struct get_pixel_formats_params *params = args;
@@ -2997,6 +3003,26 @@ NTSTATUS wow64_get_pixel_formats( void *args )
     params32->num_formats = params.num_formats;
     params32->num_onscreen_formats = params.num_onscreen_formats;
     return status;
+}
+
+NTSTATUS wow64_gl_batch( void *args )
+{
+    struct
+    {
+        PTR32 data;
+        UINT32 len;
+    } *params = args;
+    const BYTE *ptr = ULongToPtr( params->data ), *end = ptr + params->len;
+
+    while (ptr < end)
+    {
+        const struct gl_batch_record *record = (const struct gl_batch_record *)ptr;
+        if ((size_t)(end - ptr) < sizeof(*record) || record->code >= funcs_count || record->size > end - ptr - sizeof(*record))
+            return STATUS_INVALID_PARAMETER;
+        __wine_unix_call_wow64_funcs[record->code]( (void *)(record + 1) );
+        ptr += sizeof(*record) + record->size;
+    }
+    return STATUS_SUCCESS;
 }
 
 #endif

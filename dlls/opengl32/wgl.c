@@ -48,6 +48,230 @@ static const MAT2 identity = { {0,1},{0,0},{0,0},{0,1} };
 #define WINE_GL_RESERVED_FORMATS_PTR      3
 #define WINE_GL_RESERVED_FORMATS_NUM      4
 #define WINE_GL_RESERVED_FORMATS_ONSCREEN 5
+#define WINE_GL_RESERVED_BATCH            24
+
+#ifndef _WIN64
+
+/* GL call batching (WINE_OPENGL_BATCH=1). Every call from a 32-bit program into the unix side crosses
+ * from 32- to 64-bit code, which costs about 0.5 us under Rosetta 2: a Direct3D 9 game through
+ * wined3d makes about 20,000 GL calls a frame. Calls that return nothing and take only values are
+ * queued per thread instead, and one unix call runs the whole queue, in order, before any other call
+ * from that thread reaches the unix side (a value-returning call, a map, a SwapBuffers, a full queue,
+ * thread exit). Calls that read the program's memory later must not wait: a draw runs at once while
+ * vertex arrays or indices may be in client memory, which the queue tracks from the buffer bindings. */
+
+enum gl_batch_flags
+{
+    GLB_QUEUE           = 0x0001, /* always queued */
+    GLB_DRAW_ARRAYS     = 0x0002, /* queued unless vertex arrays may be in client memory */
+    GLB_DRAW_ELEMENTS   = 0x0004, /* also needs an element buffer bound */
+    GLB_ATTRIB_POINTER  = 0x0008, /* queued while an array buffer is bound */
+    GLB_UNIFORM_V       = 0x0010, /* queued with a copy of its array */
+    GLB_BIND_BUFFER     = 0x0020,
+    GLB_ELEMENT_UNKNOWN = 0x0040, /* the element buffer binding may have changed */
+    GLB_DELETE_BUFFERS  = 0x0080,
+    GLB_SETS_POINTER    = 0x0100, /* a legacy array pointer, never queued */
+    GLB_CONTEXT         = 0x0200, /* the current context may have changed */
+    GLB_BINDINGS_UNKNOWN = 0x0400, /* the buffer bindings may have changed (client attrib push/pop) */
+};
+
+struct gl_batch_entry
+{
+    UINT16 flags;
+    UINT16 size;          /* of the params struct */
+    UINT16 count_offset;  /* GLB_UNIFORM_V: the count and value fields, and bytes per count */
+    UINT16 value_offset;
+    UINT32 elem_size;
+};
+
+#include "batch_table.h"
+
+enum gl_binding { BINDING_UNKNOWN, BINDING_ZERO, BINDING_SET };
+
+#define GL_BATCH_SIZE 0x10000
+#define GL_BATCH_MAX_COPY 0x4000
+
+struct gl_batch
+{
+    UINT32 len;
+    BOOL flushing;
+    BOOL client_arrays;   /* a vertex array was set from client memory on this thread: draws run at once */
+    enum gl_binding array_buffer, element_buffer;
+    GLuint array_name, element_name;
+    BYTE data[GL_BATCH_SIZE] DECLSPEC_ALIGN(8);
+};
+
+static BOOL gl_batch_enabled;
+
+static void gl_batch_flush( struct gl_batch *batch )
+{
+    struct gl_batch_params params = { .data = batch->data, .len = batch->len };
+    static LONG reported;
+    NTSTATUS status;
+
+    if (!batch->len) return;
+    batch->flushing = TRUE;
+    status = WINE_UNIX_CALL( unix_gl_batch, &params );
+    batch->flushing = FALSE;
+    batch->len = 0;
+    if (status && !InterlockedExchange( &reported, 1 ))
+        ERR( "running the queued GL calls failed, status %#lx; the rest of that queue was dropped\n", status );
+}
+
+/* After a context change or a vertex array bind, ask once (the queue is already empty then). */
+static enum gl_binding gl_batch_query_binding( GLenum pname, GLuint *name )
+{
+    GLint value = 0;
+    struct glGetIntegerv_params args = { .teb = NtCurrentTeb(), .pname = pname, .data = &value };
+
+    WINE_UNIX_CALL( unix_glGetIntegerv, &args );
+    *name = value;
+    return value ? BINDING_SET : BINDING_ZERO;
+}
+
+static enum gl_binding gl_batch_array_buffer( struct gl_batch *batch )
+{
+    if (batch->array_buffer == BINDING_UNKNOWN)
+    {
+        gl_batch_flush( batch );
+        batch->array_buffer = gl_batch_query_binding( GL_ARRAY_BUFFER_BINDING, &batch->array_name );
+    }
+    return batch->array_buffer;
+}
+
+static enum gl_binding gl_batch_element_buffer( struct gl_batch *batch )
+{
+    if (batch->element_buffer == BINDING_UNKNOWN)
+    {
+        gl_batch_flush( batch );
+        batch->element_buffer = gl_batch_query_binding( GL_ELEMENT_ARRAY_BUFFER_BINDING, &batch->element_name );
+    }
+    return batch->element_buffer;
+}
+
+static BOOL gl_batch_queue( struct gl_batch *batch, enum unix_funcs code, const struct gl_batch_entry *entry,
+                            const void *params )
+{
+    struct gl_batch_record *record;
+    UINT32 copy = 0, size;
+    const void *value = NULL;
+
+    if (entry->flags & GLB_UNIFORM_V)
+    {
+        GLsizei count = *(const GLsizei *)((const BYTE *)params + entry->count_offset);
+
+        value = *(const void * const *)((const BYTE *)params + entry->value_offset);
+        if (count <= 0 || !value || count > GL_BATCH_MAX_COPY / entry->elem_size) return FALSE;
+        copy = count * entry->elem_size;
+    }
+    size = (entry->size + copy + 7) & ~7;
+    if (batch->len + sizeof(*record) + size > GL_BATCH_SIZE) gl_batch_flush( batch );
+
+    record = (struct gl_batch_record *)(batch->data + batch->len);
+    record->code = code;
+    record->size = size;
+    memcpy( record + 1, params, entry->size );
+    if (copy)
+    {
+        BYTE *dst = (BYTE *)(record + 1) + entry->size;
+
+        memcpy( dst, value, copy );
+        *(const void **)((BYTE *)(record + 1) + entry->value_offset) = dst;
+    }
+    batch->len += sizeof(*record) + size;
+    return TRUE;
+}
+
+static void gl_batch_track( struct gl_batch *batch, const struct gl_batch_entry *entry, const void *params )
+{
+    if (entry->flags & GLB_BIND_BUFFER)
+    {
+        const struct glBindBuffer_params *args = params;
+        enum gl_binding state = args->buffer ? BINDING_SET : BINDING_ZERO;
+
+        if (args->target == GL_ARRAY_BUFFER)
+        {
+            batch->array_buffer = state;
+            batch->array_name = args->buffer;
+        }
+        else if (args->target == GL_ELEMENT_ARRAY_BUFFER)
+        {
+            batch->element_buffer = state;
+            batch->element_name = args->buffer;
+        }
+    }
+    if (entry->flags & GLB_ELEMENT_UNKNOWN) batch->element_buffer = BINDING_UNKNOWN;
+    if (entry->flags & (GLB_CONTEXT | GLB_BINDINGS_UNKNOWN)) batch->array_buffer = batch->element_buffer = BINDING_UNKNOWN;
+    if (entry->flags & GLB_DELETE_BUFFERS)
+    {
+        const struct glDeleteBuffers_params *args = params;
+        GLsizei i;
+
+        /* deleting a bound buffer binds 0 in its place */
+        for (i = 0; args->buffers && i < args->n; i++)
+        {
+            if (!args->buffers[i]) continue;
+            if (batch->array_buffer == BINDING_SET && args->buffers[i] == batch->array_name)
+                batch->array_buffer = BINDING_ZERO;
+            if (batch->element_buffer == BINDING_SET && args->buffers[i] == batch->element_name)
+                batch->element_buffer = BINDING_ZERO;
+        }
+    }
+}
+
+NTSTATUS gl_batch_call( enum unix_funcs code, void *params )
+{
+    const struct gl_batch_entry *entry;
+    struct gl_batch *batch;
+    BOOL queue = FALSE;
+
+    if (!gl_batch_enabled || code >= funcs_count) return WINE_UNIX_CALL( code, params );
+    entry = &gl_batch_table[code];
+    if (!(batch = NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_BATCH]))
+    {
+        /* a thread gets its queue on the first call that may wait or changes what the queue tracks */
+        if (!entry->flags) return WINE_UNIX_CALL( code, params );
+        if (!(batch = calloc( 1, sizeof(*batch) ))) return WINE_UNIX_CALL( code, params );
+        NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_BATCH] = batch;
+    }
+    /* a call made while the queue runs (a debug message callback) goes straight through */
+    if (batch->flushing) return WINE_UNIX_CALL( code, params );
+
+    if (entry->flags & (GLB_QUEUE | GLB_UNIFORM_V))
+        queue = TRUE;
+    else if (entry->flags & GLB_DRAW_ARRAYS)
+        queue = !batch->client_arrays;
+    else if (entry->flags & GLB_DRAW_ELEMENTS)
+        queue = !batch->client_arrays && gl_batch_element_buffer( batch ) == BINDING_SET;
+    else if (entry->flags & (GLB_ATTRIB_POINTER | GLB_SETS_POINTER))
+    {
+        BOOL bound = gl_batch_array_buffer( batch ) == BINDING_SET;
+
+        if (!bound) batch->client_arrays = TRUE;
+        queue = bound && (entry->flags & GLB_ATTRIB_POINTER);
+    }
+
+    if (queue && gl_batch_queue( batch, code, entry, params ))
+    {
+        gl_batch_track( batch, entry, params );
+        return STATUS_SUCCESS;
+    }
+    gl_batch_flush( batch );
+    gl_batch_track( batch, entry, params );
+    return WINE_UNIX_CALL( code, params );
+}
+
+static void gl_batch_thread_detach(void)
+{
+    struct gl_batch *batch;
+
+    if (!gl_batch_enabled || !(batch = NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_BATCH])) return;
+    gl_batch_flush( batch );
+    NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_BATCH] = NULL;
+    free( batch );
+}
+
+#endif /* _WIN64 */
 
 #ifndef _WIN64
 
@@ -1722,6 +1946,13 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
     switch(reason)
     {
     case DLL_PROCESS_ATTACH:
+#ifndef _WIN64
+        {
+            const char *env = getenv( "WINE_OPENGL_BATCH" );
+            gl_batch_enabled = env && atoi( env );
+            if (gl_batch_enabled) MESSAGE( "opengl32: GL call batching on (WINE_OPENGL_BATCH)\n" );
+        }
+#endif
         if ((status = __wine_init_unix_call()) ||
             (status = UNIX_CALL( process_attach, &params )))
         {
@@ -1746,6 +1977,9 @@ BOOL WINAPI DllMain( HINSTANCE hinst, DWORD reason, LPVOID reserved )
 #endif
         /* fallthrough */
     case DLL_THREAD_DETACH:
+#ifndef _WIN64
+        gl_batch_thread_detach();
+#endif
         free( NtCurrentTeb()->glReserved1[WINE_GL_RESERVED_FORMATS_PTR] );
         return TRUE;
     }

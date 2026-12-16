@@ -28954,7 +28954,23 @@ enum unix_funcs
     unix_wglSetPbufferAttribARB,
     unix_wglSetPixelFormatWINE,
     unix_wglSwapIntervalEXT,
+    unix_gl_batch,
     funcs_count
+};
+
+/* GL call batching (WINE_OPENGL_BATCH=1, 32-bit programs only): the 32-bit side queues calls that return
+ * nothing as records, and unix_gl_batch runs a whole queue in one call. Each record is a header and the
+ * call's params struct, padded to 8 bytes; a copied array (glUniform*v) follows the struct. */
+struct gl_batch_record
+{
+    UINT32 code;
+    UINT32 size;
+};
+
+struct gl_batch_params
+{
+    const void *data;
+    UINT32 len;
 };
 
 struct gl_debug_message_callback_params
@@ -28970,6 +28986,11 @@ struct gl_debug_message_callback_params
     char message[1];
 };
 
+#if !defined(WINE_UNIX_LIB) && !defined(_WIN64)
+extern NTSTATUS gl_batch_call( enum unix_funcs code, void *params );
+#define UNIX_CALL( func, params ) gl_batch_call( unix_ ## func, params )
+#else
 #define UNIX_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
+#endif
 
 #endif /* __WINE_OPENGL32_UNIXLIB_H */

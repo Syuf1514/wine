@@ -765,6 +765,73 @@ sub generate_func_params($$)
     return $ret;
 }
 
+# GL call batching: a call may wait in the 32-bit queue only if it returns nothing, every argument is a value
+# (glUniform*v: an array the queue copies), and it never reads client memory later.
+my %batch_value_types = map { $_ => 1 } qw(GLenum GLuint GLint GLsizei GLboolean GLfloat GLdouble GLbitfield GLshort
+    GLushort GLbyte GLubyte GLclampf GLclampd GLintptr GLsizeiptr GLint64 GLuint64 GLintptrARB GLsizeiptrARB
+    GLint64EXT GLuint64EXT GLhalfNV GLfixed GLclampx GLhandleARB);
+my %batch_special = (
+    (map { $_ => "GLB_DRAW_ARRAYS" } qw(glDrawArrays glDrawArraysEXT glDrawArraysInstanced glDrawArraysInstancedARB
+        glDrawArraysInstancedEXT glDrawArraysInstancedBaseInstance)),
+    (map { $_ => "GLB_DRAW_ELEMENTS" } qw(glDrawElements glDrawElementsInstanced glDrawElementsInstancedARB
+        glDrawElementsInstancedEXT glDrawElementsBaseVertex glDrawElementsInstancedBaseVertex glDrawRangeElements
+        glDrawRangeElementsEXT glDrawRangeElementsBaseVertex glDrawElementsInstancedBaseInstance
+        glDrawElementsInstancedBaseVertexBaseInstance)),
+    (map { $_ => "GLB_ATTRIB_POINTER" } qw(glVertexAttribPointer glVertexAttribPointerARB glVertexAttribIPointer
+        glVertexAttribIPointerEXT)),
+);
+my %batch_track = (
+    (map { $_ => "GLB_BIND_BUFFER" } qw(glBindBuffer glBindBufferARB)),
+    (map { $_ => "GLB_ELEMENT_UNKNOWN" } qw(glBindVertexArray glBindVertexArrayAPPLE glDeleteVertexArrays
+        glDeleteVertexArraysAPPLE glVertexArrayElementBuffer)),
+    (map { $_ => "GLB_DELETE_BUFFERS" } qw(glDeleteBuffers glDeleteBuffersARB)),
+    (map { $_ => "GLB_CONTEXT" } qw(wglMakeCurrent wglMakeContextCurrentARB wglDeleteContext)),
+    # GL_CLIENT_VERTEX_ARRAY_BIT saves and restores the array and element buffer bindings
+    (map { $_ => "GLB_BINDINGS_UNKNOWN" } qw(glPushClientAttrib glPopClientAttrib glPushClientAttribDefaultEXT
+        glClientAttribDefaultEXT)),
+    glInterleavedArrays => "GLB_SETS_POINTER",
+);
+my %batch_type_bytes = ( "f" => 4, "i" => 4, "ui" => 4, "d" => 8 );
+
+sub generate_batch_entry($$)
+{
+    my ($name, $func) = @_;
+    my @flags;
+    my $extra = "";
+    my @args = @{$func->[1]};
+
+    unless ($name =~ /^wgl/)
+    {
+        my $by_value = 1;
+        foreach my $arg (@args)
+        {
+            my $type = get_arg_type($arg);
+            $by_value = 0 unless defined $batch_value_types{$type};
+        }
+        if (defined $batch_special{$name})
+        {
+            push @flags, $batch_special{$name} if $by_value || $batch_special{$name} ne "GLB_DRAW_ARRAYS";
+        }
+        elsif ($name =~ /^glUniform(?:([1-4])(f|i|ui|d)|Matrix([2-4])(?:x([2-4]))?(f|d))v(ARB)?$/ && @args >= 3 &&
+               get_arg_name($args[0]) eq "location" && get_arg_name($args[1]) eq "count")
+        {
+            my $n = $1 ? $1 : $3 * ($4 || $3);
+            push @flags, "GLB_UNIFORM_V";
+            $extra = sprintf ", offsetof(struct %s_params, count), offsetof(struct %s_params, value), %u",
+                             $name, $name, $n * $batch_type_bytes{$2 || $5};
+        }
+        elsif ($by_value && is_void_func($func) &&
+               $name !~ /^(glFlush|glFinish|glArrayElement|glLockArrays|glUnlockArrays|glDraw|glMultiDraw|glGet|glIs|glReadPixels|glRenderMode|glCallLists|glDebugMessage)|ElementArray/)
+        {
+            push @flags, "GLB_QUEUE";
+        }
+        push @flags, "GLB_SETS_POINTER" if $name =~ /Pointer/ && $name !~ /^glGet/ && !defined $batch_special{$name};
+    }
+    push @flags, $batch_track{$name} if defined $batch_track{$name};
+    return sprintf "    [unix_%s] = { 0, 0 },\n", $name unless @flags;
+    return sprintf "    [unix_%s] = { %s, sizeof(struct %s_params)%s },\n", $name, join(" | ", @flags), $name, $extra;
+}
+
 sub is_void_func($)
 {
     my $func = shift;
@@ -1350,7 +1417,22 @@ foreach (sort keys %ext_functions)
     next if defined $manual_win_functions{$_};
     printf OUT "    unix_%s,\n", $_;
 }
+print OUT "    unix_gl_batch,\n";
 print OUT "    funcs_count\n";
+print OUT "};\n\n";
+
+print OUT "/* GL call batching (WINE_OPENGL_BATCH=1, 32-bit programs only): the 32-bit side queues calls that return\n";
+print OUT " * nothing as records, and unix_gl_batch runs a whole queue in one call. Each record is a header and the\n";
+print OUT " * call's params struct, padded to 8 bytes; a copied array (glUniform*v) follows the struct. */\n";
+print OUT "struct gl_batch_record\n";
+print OUT "{\n";
+print OUT "    UINT32 code;\n";
+print OUT "    UINT32 size;\n";
+print OUT "};\n\n";
+print OUT "struct gl_batch_params\n";
+print OUT "{\n";
+print OUT "    const void *data;\n";
+print OUT "    UINT32 len;\n";
 print OUT "};\n\n";
 
 print OUT "struct gl_debug_message_callback_params\n";
@@ -1366,7 +1448,12 @@ print OUT "    UINT32 length;\n";
 print OUT "    char message[1];\n";
 print OUT "};\n\n";
 
-print OUT "#define UNIX_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )\n\n";
+print OUT "#if !defined(WINE_UNIX_LIB) && !defined(_WIN64)\n";
+print OUT "extern NTSTATUS gl_batch_call( enum unix_funcs code, void *params );\n";
+print OUT "#define UNIX_CALL( func, params ) gl_batch_call( unix_ ## func, params )\n";
+print OUT "#else\n";
+print OUT "#define UNIX_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )\n";
+print OUT "#endif\n\n";
 
 print OUT "#endif /* __WINE_OPENGL32_UNIXLIB_H */\n";
 close OUT;
@@ -1546,6 +1633,7 @@ foreach (sort keys %ext_functions)
     next if defined $manual_win_functions{$_};
     printf OUT "    ext_%s,\n", $_;
 }
+print OUT "    gl_batch,\n";
 print OUT "};\n\n";
 print OUT "C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);\n\n";
 
@@ -1593,10 +1681,12 @@ foreach (sort keys %ext_functions)
     next if defined $manual_win_functions{$_};
     printf OUT "    wow64_ext_%s,\n", $_;
 }
+print OUT "    wow64_gl_batch,\n";
 print OUT "};\n\n";
 print OUT "C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);\n\n";
 
 print OUT "#endif\n\n";
+
 
 foreach (sort keys %wgl_functions)
 {
@@ -1667,4 +1757,30 @@ foreach (sort keys %ext_functions)
 }
 print OUT "};\n";
 
+close OUT;
+
+#
+# Generate the batch_table.h file: which calls the 32-bit side may queue (GL call batching)
+#
+open OUT, ">batch_table.h" or die "cannot create batch_table.h";
+print OUT "/* Automatically generated from http://www.opengl.org/registry files; DO NOT EDIT! */\n\n";
+print OUT "static const struct gl_batch_entry gl_batch_table[funcs_count] =\n";
+print OUT "{\n";
+foreach (sort keys %wgl_functions)
+{
+    next if defined $manual_win_functions{$_};
+    print OUT generate_batch_entry($_, $wgl_functions{$_});
+}
+foreach (sort keys %norm_functions)
+{
+    next if defined $manual_win_functions{$_};
+    print OUT generate_batch_entry($_, $norm_functions{$_});
+}
+foreach (sort keys %ext_functions)
+{
+    next if $_ =~ /^egl/; # unix-side only API
+    next if defined $manual_win_functions{$_};
+    print OUT generate_batch_entry($_, $ext_functions{$_});
+}
+print OUT "};\n";
 close OUT;
