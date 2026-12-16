@@ -78,6 +78,107 @@ static BOOL frame_intersects_screens(NSRect frame, NSArray* screens)
 }
 
 
+/***********************************************************************
+ *              isolated_clamp_frame
+ *
+ * Cellar S1 (isolated-clamp, reviewed by G1): an isolated run (CELLAR_ISOLATED) never has a window on a real
+ * screen.  Its target is its own display, primary_display_id, when that is one of Cellar's virtual displays
+ * (tools/vdisplay: vendor 0x3a93, product 0x1a93, as cellar/display.py tells them).  A frame may overhang its
+ * display into space no screen covers (a title bar above it), but it must touch its display and no other screen.
+ * Else it is moved onto the display ("moved"); only a frame bigger than the display that would still touch
+ * another screen is cut to it ("shrunk": the game's client size changes, so the log says so).  A frame inside the
+ * display costs one comparison: the display's frame is kept until the next display change.  With no such display
+ * (a headless run, the gate's tests, the display gone), a frame touching any screen is put beyond all of them
+ * ("parked": such a window gets no display link and its swaps are throttled, so a run with no virtual display is
+ * no frame-rate run).  Each change is logged on stderr (a window's first 20, then every 100th).  Live runs never
+ * come here.
+ */
+static BOOL isolated_cache_valid;
+static NSRect isolated_cached_target;       /* NSZeroRect: no target display */
+
+void macdrv_isolated_screens_changed(void)
+{
+    isolated_cache_valid = FALSE;
+}
+
+static NSScreen* isolated_target_screen(void)
+{
+    if (!primary_display_id || CGDisplayVendorNumber(primary_display_id) != 0x3a93 ||
+        CGDisplayModelNumber(primary_display_id) != 0x1a93)
+        return nil;
+    for (NSScreen* screen in [NSScreen screens])
+    {
+        NSNumber* number = [[screen deviceDescription] objectForKey:@"NSScreenNumber"];
+        if (number && [number unsignedIntValue] == primary_display_id)
+            return screen;
+    }
+    return nil;
+}
+
+static BOOL isolated_touches_others(NSRect frame, NSScreen* target)
+{
+    for (NSScreen* screen in [NSScreen screens])
+    {
+        if (screen != target && NSIntersectsRect(frame, [screen frame]))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+static NSRect isolated_clamp_frame(WineWindow* window, NSRect frame, const char* why)
+{
+    NSScreen* target;
+    NSRect r = frame, bounds;
+    const char* what;
+    NSUInteger n;
+
+    if (!macdrv_isolated() || NSIsEmptyRect(frame)) return frame;
+    if (isolated_cache_valid && !NSIsEmptyRect(isolated_cached_target) &&
+        NSContainsRect(isolated_cached_target, frame))
+        return frame;
+
+    target = isolated_target_screen();
+    isolated_cached_target = target ? [target frame] : NSZeroRect;
+    isolated_cache_valid = TRUE;
+
+    if (target)
+    {
+        bounds = [target frame];
+        if (NSIntersectsRect(frame, bounds) && !isolated_touches_others(frame, target)) return frame;
+        if (NSWidth(r) <= NSWidth(bounds))
+            r.origin.x = MIN(MAX(NSMinX(r), NSMinX(bounds)), NSMaxX(bounds) - NSWidth(r));
+        else
+            r.origin.x = NSMidX(bounds) - NSWidth(r) / 2;
+        if (NSHeight(r) <= NSHeight(bounds))
+            r.origin.y = MIN(MAX(NSMinY(r), NSMinY(bounds)), NSMaxY(bounds) - NSHeight(r));
+        else
+            r.origin.y = NSMidY(bounds) - NSHeight(r) / 2;
+        if (isolated_touches_others(r, target))
+            r = NSIntersectionRect(r, bounds);
+        what = NSEqualSizes(r.size, frame.size) ? "moved" : "shrunk";
+    }
+    else
+    {
+        NSArray* screens = [NSScreen screens];
+        if (!frame_intersects_screens(frame, screens)) return frame;
+        bounds = NSZeroRect;
+        for (NSScreen* screen in screens)
+            bounds = NSUnionRect(bounds, [screen frame]);
+        r.origin.x = NSMinX(bounds) - NSWidth(r) - 1000;
+        r.origin.y = NSMinY(bounds) - NSHeight(r) - 1000;
+        what = "parked";
+    }
+
+    n = [window isolatedClampCounted];
+    if (n <= 20 || n % 100 == 0)
+        fprintf(stderr, "macdrv: isolated: %s window %ld (%s, %lu): {%g,%g %gx%g} -> {%g,%g %gx%g}%s\n",
+                what, (long)[window windowNumber], why, (unsigned long)n,
+                NSMinX(frame), NSMinY(frame), NSWidth(frame), NSHeight(frame),
+                NSMinX(r), NSMinY(r), NSWidth(r), NSHeight(r), target ? "" : " (no virtual display: off every screen)");
+    return r;
+}
+
+
 static NSScreen* screen_covered_by_rect(NSRect rect, NSArray* screens)
 {
     for (NSScreen* screen in screens)
@@ -1168,7 +1269,8 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
     {
         NSUInteger style = [self styleMask];
 
-        if (behavior & NSWindowCollectionBehaviorParticipatesInCycle &&
+        /* Cellar S1: no native full-screen space in an isolated run (AppKit makes it on a screen of its choosing). */
+        if (!macdrv_isolated() && behavior & NSWindowCollectionBehaviorParticipatesInCycle &&
             style & NSWindowStyleMaskResizable && !(style & NSWindowStyleMaskUtilityWindow) && !maximized &&
             !(self.parentWindow || self.latentParentWindow))
         {
@@ -1757,6 +1859,9 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
             WineWindow* parent;
             WineWindow* child;
 
+            /* Cellar S1: the last backstop before the window reaches a screen. */
+            [self isolatedReclamp:"order in"];
+
             [controller transformProcessToForeground:!self.preventsAppActivation];
             if ([NSApp isHidden])
                 [NSApp unhide:nil];
@@ -1949,6 +2054,8 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
     - (void) setFrameAndWineFrame:(NSRect)frame
     {
+        /* Before wineFrame is kept, so Wine's own idea of the window's rect is the clamped one. */
+        frame = isolated_clamp_frame(self, frame, "set");
         [self setFrame:frame display:YES];
 
         wineFrame = frame;
@@ -2494,7 +2601,64 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
         if (!screen_covered_by_rect(contentRect, screens) &&
             frame_intersects_screens(frameRect, screens))
             frameRect = [super constrainFrameRect:frameRect toScreen:screen];
-        return frameRect;
+        return isolated_clamp_frame(self, frameRect, "constrain");
+    }
+
+    /* Cellar S1: put the window back on its display (or off every screen) if something moved it off: called after
+       a display reconfiguration in an isolated run, and when the window was moved outside the setters above. */
+    - (NSUInteger) isolatedClampCounted
+    {
+        return ++isolatedClamps;
+    }
+
+    - (void) isolatedReclamp:(const char*)why
+    {
+        NSRect frame, clamped;
+
+        if (!macdrv_isolated() || isolatedReclamping) return;
+        isolatedReclamping = TRUE;   /* our own setFrame moves the window again (windowDidMove) */
+        frame = self.frame;
+        clamped = isolated_clamp_frame(self, frame, why);
+        if (!NSEqualRects(clamped, frame))
+        {
+            [self setFrameAndWineFrame:clamped];
+            if ([self isOrderedIn])
+                [self windowDidResize:nil skipSizeMove:TRUE];
+        }
+        /* AppKit moves child windows with their parent without their setters */
+        for (WineWindow* child in [self childWineWindows])
+            [child isolatedReclamp:why];
+        isolatedReclamping = FALSE;
+    }
+
+    /* Cellar S1: the setters that bypass -setFrame:display: (the drag path uses -setFrameTopLeftPoint:). */
+    - (void) setFrameOrigin:(NSPoint)point
+    {
+        NSRect frame = self.frame, clamped;
+
+        if (!macdrv_isolated())
+        {
+            [super setFrameOrigin:point];
+            return;
+        }
+        frame.origin = point;
+        clamped = isolated_clamp_frame(self, frame, "setFrameOrigin");
+        if (NSEqualSizes(clamped.size, self.frame.size))
+            [super setFrameOrigin:clamped.origin];
+        else
+            [self setFrame:clamped display:YES];
+    }
+
+    - (void) setFrameTopLeftPoint:(NSPoint)point
+    {
+        NSRect frame = self.frame;
+
+        if (!macdrv_isolated())
+        {
+            [super setFrameTopLeftPoint:point];
+            return;
+        }
+        [self setFrameOrigin:NSMakePoint(point.x, point.y - NSHeight(frame))];
     }
 
     // This private method of NSWindow is called as Cocoa reacts to the display
@@ -2679,7 +2843,7 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
     - (void) toggleFullScreen:(id)sender
     {
-        if (!self.disabled && !maximized)
+        if (!self.disabled && !maximized && !macdrv_isolated())
             [super toggleFullScreen:sender];
     }
 
@@ -2723,6 +2887,7 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
     - (void) setFrame:(NSRect)frameRect display:(BOOL)flag
     {
+        frameRect = isolated_clamp_frame(self, frameRect, "setFrame");
         if (flag)
             [self setAutodisplay:YES];
         [super setFrame:frameRect display:flag];
@@ -2730,6 +2895,7 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
     - (void) setFrame:(NSRect)frameRect display:(BOOL)displayFlag animate:(BOOL)animateFlag
     {
+        frameRect = isolated_clamp_frame(self, frameRect, "setFrame");
         if (displayFlag)
             [self setAutodisplay:YES];
         [super setFrame:frameRect display:displayFlag animate:animateFlag];
@@ -3076,6 +3242,7 @@ static CVReturn WineDisplayLinkCallback(CVDisplayLinkRef displayLink, const CVTi
 
     - (void)windowDidMove:(NSNotification *)notification
     {
+        [self isolatedReclamp:"window moved"];
         [self windowDidResize:notification];
     }
 

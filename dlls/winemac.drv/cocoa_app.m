@@ -2514,10 +2514,21 @@ static NSString *isolated_displays_state(void)
         forceNextMouseMoveAbsolute = TRUE;
     }
 
+    /* Cellar S1: in an isolated run, put every Wine window back on the run's display (or off every screen). */
+    - (void) isolatedReclampWindows
+    {
+        for (NSWindow* window in [NSApp windows])
+        {
+            if ([window isKindOfClass:[WineWindow class]])
+                [(WineWindow*)window isolatedReclamp:"display change"];
+        }
+    }
+
     - (void)applicationDidChangeScreenParameters:(NSNotification *)notification
     {
         primaryScreenHeightValid = FALSE;
         macdrv_update_primary_display();
+        macdrv_isolated_screens_changed();
 
         /* Cellar S1: an isolated run ignores display changes that leave its own display (primary_display_id) and
            the main one as they were.  Other runs' virtual displays coming and going would otherwise rebuild this
@@ -2536,6 +2547,10 @@ static NSString *isolated_displays_state(void)
             fprintf(stderr, "macdrv: isolated: %.3f %s: %s\n", [[NSProcessInfo processInfo] systemUptime],
                     same ? "a display change that is not ours ignored" : "a display change of ours passed",
                     [state UTF8String]);
+            /* Cellar S1: whatever Cocoa or WindowServer did to the windows meanwhile, none stays on a real screen:
+               every Wine window is checked once Cocoa's own adjustment is done, and again a second later. */
+            [self performSelector:@selector(isolatedReclampWindows) withObject:nil afterDelay:0];
+            [self performSelector:@selector(isolatedReclampWindows) withObject:nil afterDelay:1.0];
             if (same) return;
         }
 

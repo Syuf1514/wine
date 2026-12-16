@@ -27,6 +27,8 @@
 
 @interface WineWindow : NSPanel <NSWindowDelegate>
 {
+    NSUInteger isolatedClamps;      /* Cellar S1: frames clamped in an isolated run (for the log's rate limit) */
+    BOOL isolatedReclamping;
     BOOL disabled;
     BOOL noForeground;
     BOOL preventsAppActivation;
@@ -116,4 +118,9 @@
 
     - (void) setRetinaMode:(BOOL)mode;
 
+    - (void) isolatedReclamp:(const char*)why;
+    - (NSUInteger) isolatedClampCounted;
+
 @end
+
+extern void macdrv_isolated_screens_changed(void);
