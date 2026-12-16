@@ -2679,6 +2679,22 @@ void wined3d_gl_texture_swizzle_from_color_fixup(GLint swizzle[4], struct color_
 }
 
 /* Context activation is done by the caller. */
+/* The GL texture wined3d_texture_gl_bind() would bind (its name is 0 if not created yet). */
+struct gl_texture *wined3d_texture_gl_get_bind_texture(struct wined3d_texture_gl *texture_gl,
+        const struct wined3d_context_gl *context_gl, BOOL srgb)
+{
+    if (!needs_separate_srgb_gl_texture(&context_gl->c, &texture_gl->t))
+        srgb = FALSE;
+
+    /* sRGB mode cache for preload() calls outside drawprim. */
+    if (srgb)
+        texture_gl->t.flags |= WINED3D_TEXTURE_IS_SRGB;
+    else
+        texture_gl->t.flags &= ~WINED3D_TEXTURE_IS_SRGB;
+
+    return wined3d_texture_gl_get_gl_texture(texture_gl, srgb);
+}
+
 void wined3d_texture_gl_bind(struct wined3d_texture_gl *texture_gl,
         struct wined3d_context_gl *context_gl, BOOL srgb)
 {
@@ -2690,16 +2706,7 @@ void wined3d_texture_gl_bind(struct wined3d_texture_gl *texture_gl,
 
     TRACE("texture_gl %p, context_gl %p, srgb %#x.\n", texture_gl, context_gl, srgb);
 
-    if (!needs_separate_srgb_gl_texture(&context_gl->c, &texture_gl->t))
-        srgb = FALSE;
-
-    /* sRGB mode cache for preload() calls outside drawprim. */
-    if (srgb)
-        texture_gl->t.flags |= WINED3D_TEXTURE_IS_SRGB;
-    else
-        texture_gl->t.flags &= ~WINED3D_TEXTURE_IS_SRGB;
-
-    gl_tex = wined3d_texture_gl_get_gl_texture(texture_gl, srgb);
+    gl_tex = wined3d_texture_gl_get_bind_texture(texture_gl, context_gl, srgb);
     target = texture_gl->target;
 
     if (gl_tex->name)

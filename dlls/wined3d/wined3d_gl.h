@@ -623,6 +623,8 @@ struct fbo_entry
  * state is per GL context, and a wined3d context owns one GL context for its lifetime. */
 #define WINED3D_GL_STATE_CACHE_CAPS     0x1u /* glEnable() / glDisable() */
 #define WINED3D_GL_STATE_CACHE_SAMPLERS 0x2u /* glBindSampler() */
+#define WINED3D_GL_STATE_CACHE_TEXTURES 0x4u /* glActiveTexture(), glBindTexture() */
+#define WINED3D_GL_STATE_CACHE_TARGETS  11
 #define WINED3D_GL_STATE_CACHE_UNITS    32
 
 struct wined3d_gl_state_cache
@@ -638,6 +640,12 @@ struct wined3d_gl_state_cache
     unsigned int sampler_generation;
     uint32_t sampler_known;
     GLuint sampler[WINED3D_GL_STATE_CACHE_UNITS];
+    /* The same for textures (glDeleteTextures()), per unit and target. */
+    unsigned int texture_generation;
+    bool active_unit_known;
+    GLuint active_unit;
+    uint16_t texture_known[WINED3D_GL_STATE_CACHE_UNITS]; /* by target index */
+    GLuint texture[WINED3D_GL_STATE_CACHE_UNITS][WINED3D_GL_STATE_CACHE_TARGETS];
 };
 
 void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info);
@@ -782,6 +790,8 @@ void wined3d_context_gl_apply_fbo_state_explicit(struct wined3d_context_gl *cont
 void wined3d_context_gl_bind_bo(struct wined3d_context_gl *context_gl, GLenum binding, GLuint name);
 void wined3d_context_gl_bind_dummy_textures(const struct wined3d_context_gl *context_gl);
 void wined3d_context_gl_bind_texture(struct wined3d_context_gl *context_gl, GLenum target, GLuint name);
+bool wined3d_context_gl_texture_is_bound(const struct wined3d_context_gl *context_gl,
+        unsigned int unit, GLenum target, GLuint name);
 void wined3d_context_gl_check_fbo_status(const struct wined3d_context_gl *context_gl, GLenum target);
 void wined3d_context_gl_copy_bo_address(struct wined3d_context_gl *context_gl,
         const struct wined3d_bo_address *dst, const struct wined3d_bo_address *src,
@@ -1064,6 +1074,8 @@ GLenum wined3d_texture_get_gl_buffer(const struct wined3d_texture *texture);
 void wined3d_texture_gl_apply_sampler_desc(struct wined3d_texture_gl *texture_gl,
         const struct wined3d_sampler_desc *sampler_desc, const struct wined3d_context_gl *context_gl);
 void wined3d_texture_gl_bind(struct wined3d_texture_gl *texture_gl, struct wined3d_context_gl *context_gl, BOOL srgb);
+struct gl_texture *wined3d_texture_gl_get_bind_texture(struct wined3d_texture_gl *texture_gl,
+        const struct wined3d_context_gl *context_gl, BOOL srgb);
 void wined3d_texture_gl_bind_and_dirtify(struct wined3d_texture_gl *texture_gl,
         struct wined3d_context_gl *context_gl, BOOL srgb);
 HRESULT wined3d_texture_gl_init(struct wined3d_texture_gl *texture_gl, struct wined3d_device *device,

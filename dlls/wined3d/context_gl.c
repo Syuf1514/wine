@@ -1663,6 +1663,105 @@ static void WINE_GLAPI cache_glDeleteSamplers(GLsizei count, const GLuint *sampl
     InterlockedIncrement(&wined3d_gl_sampler_generation);
 }
 
+static LONG wined3d_gl_texture_generation;
+static void (WINE_GLAPI *real_glActiveTexture)(GLenum texture);
+static void (WINE_GLAPI *real_glBindTexture)(GLenum target, GLuint texture);
+static void (WINE_GLAPI *real_glDeleteTextures)(GLsizei count, const GLuint *textures);
+
+static int wined3d_gl_state_cache_target_index(GLenum target)
+{
+    switch (target)
+    {
+        case GL_TEXTURE_1D:                     return 0;
+        case GL_TEXTURE_1D_ARRAY:               return 1;
+        case GL_TEXTURE_2D:                     return 2;
+        case GL_TEXTURE_2D_ARRAY:               return 3;
+        case GL_TEXTURE_RECTANGLE_ARB:          return 4;
+        case GL_TEXTURE_3D:                     return 5;
+        case GL_TEXTURE_CUBE_MAP:               return 6;
+        case GL_TEXTURE_CUBE_MAP_ARRAY:         return 7;
+        case GL_TEXTURE_2D_MULTISAMPLE:         return 8;
+        case GL_TEXTURE_2D_MULTISAMPLE_ARRAY:   return 9;
+        case GL_TEXTURE_BUFFER:                 return 10;
+    }
+    return -1;
+}
+
+static void wined3d_gl_state_cache_check_textures(struct wined3d_gl_state_cache *cache, unsigned int generation)
+{
+    if (cache->texture_generation != generation)
+    {
+        memset(cache->texture_known, 0, sizeof(cache->texture_known));
+        cache->texture_generation = generation;
+    }
+}
+
+static void WINE_GLAPI cache_glActiveTexture(GLenum texture)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+
+    if (cache)
+    {
+        if (cache->active_unit_known && cache->active_unit == texture - GL_TEXTURE0)
+            return;
+        cache->active_unit_known = true;
+        cache->active_unit = texture - GL_TEXTURE0;
+    }
+    real_glActiveTexture(texture);
+}
+
+static void WINE_GLAPI cache_glBindTexture(GLenum target, GLuint texture)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+    int t = wined3d_gl_state_cache_target_index(target);
+    unsigned int unit;
+
+    if (cache && t >= 0)
+    {
+        wined3d_gl_state_cache_check_textures(cache, ReadNoFence(&wined3d_gl_texture_generation));
+        if (!cache->active_unit_known)
+        {
+            /* The unit this binds to is unknown, so is every unit's binding for the target. */
+            for (unit = 0; unit < WINED3D_GL_STATE_CACHE_UNITS; ++unit)
+                cache->texture_known[unit] &= ~(1u << t);
+        }
+        else if ((unit = cache->active_unit) < WINED3D_GL_STATE_CACHE_UNITS)
+        {
+            if ((cache->texture_known[unit] & (1u << t)) && cache->texture[unit][t] == texture)
+                return;
+            cache->texture_known[unit] |= 1u << t;
+            cache->texture[unit][t] = texture;
+        }
+    }
+    real_glBindTexture(target, texture);
+}
+
+static void WINE_GLAPI cache_glDeleteTextures(GLsizei count, const GLuint *textures)
+{
+    real_glDeleteTextures(count, textures);
+    InterlockedIncrement(&wined3d_gl_texture_generation);
+}
+
+/* Whether the cache knows that "name" is bound to "target" on "unit" and wined3d's own
+ * texture_type[] agrees, so that wined3d_context_gl_active_texture() and
+ * wined3d_context_gl_bind_texture() for it would change nothing. */
+bool wined3d_context_gl_texture_is_bound(const struct wined3d_context_gl *context_gl,
+        unsigned int unit, GLenum target, GLuint name)
+{
+    const struct wined3d_gl_state_cache *cache = &context_gl->state_cache;
+    int t;
+
+    if (!(wined3d_settings.gl_state_cache & WINED3D_GL_STATE_CACHE_TEXTURES) || !real_glBindTexture)
+        return false;
+    if (unit >= WINED3D_GL_STATE_CACHE_UNITS || (t = wined3d_gl_state_cache_target_index(target)) < 0)
+        return false;
+    if (cache->generation != ReadNoFence(&wined3d_gl_state_generation)
+            || cache->texture_generation != ReadNoFence(&wined3d_gl_texture_generation))
+        return false;
+    return (cache->texture_known[unit] & (1u << t)) && cache->texture[unit][t] == name
+            && context_gl->texture_type[unit] == target;
+}
+
 void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info)
 {
     unsigned int mask = wined3d_settings.gl_state_cache;
@@ -1680,6 +1779,12 @@ void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info)
     {
         HOOK(ext, glBindSampler);
         HOOK(ext, glDeleteSamplers);
+    }
+    if (mask & WINED3D_GL_STATE_CACHE_TEXTURES)
+    {
+        HOOK(ext, glActiveTexture);
+        HOOK(gl, glBindTexture);
+        HOOK(gl, glDeleteTextures);
     }
 #undef HOOK
 }

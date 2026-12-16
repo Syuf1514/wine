@@ -1316,6 +1316,38 @@ void wined3d_shader_resource_view_gl_bind(struct wined3d_shader_resource_view_gl
     const struct wined3d_gl_info *gl_info = context_gl->gl_info;
     struct wined3d_texture_gl *texture_gl;
 
+    /* With sampler objects the sampler bind names its unit, so when the texture is already
+     * bound there (GLStateCache 0x4) neither glActiveTexture() nor glBindTexture() is needed;
+     * unless the base level changes, which is set on the active unit's texture. */
+    if (gl_info->supported[ARB_SAMPLER_OBJECTS]
+            && (wined3d_settings.gl_state_cache & WINED3D_GL_STATE_CACHE_TEXTURES))
+    {
+        GLenum target = GL_NONE;
+        GLuint name = 0;
+
+        texture_gl = NULL;
+        if (view_gl->gl_view.name)
+        {
+            target = view_gl->gl_view.target;
+            name = view_gl->gl_view.name;
+        }
+        else if (view_gl->v.resource->type != WINED3D_RTYPE_BUFFER)
+        {
+            struct gl_texture *gl_tex;
+
+            texture_gl = wined3d_texture_gl(wined3d_texture_from_resource(view_gl->v.resource));
+            target = texture_gl->target;
+            gl_tex = wined3d_texture_gl_get_bind_texture(texture_gl, context_gl, sampler_gl->s.desc.srgb_decode);
+            if (gl_tex->sampler_desc.mip_base_level == sampler_gl->s.desc.mip_base_level)
+                name = gl_tex->name;
+        }
+        if (name && wined3d_context_gl_texture_is_bound(context_gl, unit, target, name))
+        {
+            wined3d_sampler_gl_bind(sampler_gl, unit, texture_gl, context_gl);
+            return;
+        }
+    }
+
     wined3d_context_gl_active_texture(context_gl, gl_info, unit);
 
     if (view_gl->gl_view.name)
