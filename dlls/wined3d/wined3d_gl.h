@@ -622,6 +622,8 @@ struct fbo_entry
  * every wined3d caller, blitters and shader backends included, keeps the cache right; the
  * state is per GL context, and a wined3d context owns one GL context for its lifetime. */
 #define WINED3D_GL_STATE_CACHE_CAPS     0x1u /* glEnable() / glDisable() */
+#define WINED3D_GL_STATE_CACHE_SAMPLERS 0x2u /* glBindSampler() */
+#define WINED3D_GL_STATE_CACHE_UNITS    32
 
 struct wined3d_gl_state_cache
 {
@@ -630,6 +632,12 @@ struct wined3d_gl_state_cache
      * through, and every context's cache is dropped (generation vs. a global count). */
     unsigned int generation;
     uint32_t cap_known, cap_enabled; /* by wined3d_gl_state_cache_cap_index() */
+    /* Deleting a sampler unbinds it only in the current GL context, and its name can come
+     * back from glGenSamplers(), so any deletion makes every context's samplers unknown:
+     * sampler_generation is compared with a global count of deletions. */
+    unsigned int sampler_generation;
+    uint32_t sampler_known;
+    GLuint sampler[WINED3D_GL_STATE_CACHE_UNITS];
 };
 
 void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info);

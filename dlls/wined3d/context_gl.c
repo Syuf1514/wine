@@ -1633,6 +1633,36 @@ static void WINE_GLAPI cache_glDisablei(GLenum cap, GLuint index)
     real_glDisablei(cap, index);
 }
 
+static LONG wined3d_gl_sampler_generation;
+static void (WINE_GLAPI *real_glBindSampler)(GLuint unit, GLuint sampler);
+static void (WINE_GLAPI *real_glDeleteSamplers)(GLsizei count, const GLuint *samplers);
+
+static void WINE_GLAPI cache_glBindSampler(GLuint unit, GLuint sampler)
+{
+    struct wined3d_gl_state_cache *cache = wined3d_gl_state_cache_current();
+    unsigned int generation = ReadNoFence(&wined3d_gl_sampler_generation);
+
+    if (cache && unit < WINED3D_GL_STATE_CACHE_UNITS)
+    {
+        if (cache->sampler_generation != generation)
+        {
+            cache->sampler_known = 0;
+            cache->sampler_generation = generation;
+        }
+        if ((cache->sampler_known & (1u << unit)) && cache->sampler[unit] == sampler)
+            return;
+        cache->sampler_known |= 1u << unit;
+        cache->sampler[unit] = sampler;
+    }
+    real_glBindSampler(unit, sampler);
+}
+
+static void WINE_GLAPI cache_glDeleteSamplers(GLsizei count, const GLuint *samplers)
+{
+    real_glDeleteSamplers(count, samplers);
+    InterlockedIncrement(&wined3d_gl_sampler_generation);
+}
+
 void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info)
 {
     unsigned int mask = wined3d_settings.gl_state_cache;
@@ -1645,6 +1675,11 @@ void wined3d_gl_state_cache_install(struct wined3d_gl_info *gl_info)
         HOOK(gl, glDisable);
         HOOK(ext, glEnablei);
         HOOK(ext, glDisablei);
+    }
+    if (mask & WINED3D_GL_STATE_CACHE_SAMPLERS)
+    {
+        HOOK(ext, glBindSampler);
+        HOOK(ext, glDeleteSamplers);
     }
 #undef HOOK
 }
